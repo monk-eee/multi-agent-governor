@@ -29,14 +29,14 @@ The [hooks](.pre-commit-config.yaml) check the manifests and run the [regression
 
 The [audit entry point](skills/multi-agent-governor/scripts/audit_governance.py) assembles the report; the [governor modules](skills/multi-agent-governor/scripts/governor/) collect the evidence and render text. When a report field changes, check its JSON shape as well as the human-readable output. The [skill](skills/multi-agent-governor/SKILL.md) and [agent](agents/multi-agent-governor.agent.md) tell Copilot how to use that evidence.
 
-For packaging changes, build into an empty output directory and run the [release smoke test](scripts/verify_dist.py). It installs the wheel without an index in a fresh virtualenv outside the checkout, checks the installed agent, skill and license against source, runs the installed auditor, and uninstalls it. For example, for 0.1.0:
+For packaging changes, build into an empty output directory and run the [release smoke test](scripts/verify_dist.py). It installs the wheel without an index in a fresh virtualenv outside the checkout, checks the installed agent, skill and license against source, runs the installed auditor, and uninstalls it. For example, for 0.1.1:
 
 ```sh
 uv build
-uv run --locked python scripts/verify_dist.py 0.1.0 --tag v0.1.0
+uv run --locked python scripts/verify_dist.py 0.1.1 --tag v0.1.1
 ```
 
-With Poetry use `poetry build` and `poetry run python scripts/verify_dist.py 0.1.0 --tag v0.1.0`. See the [release guide](docs/releases.md) for the actual publication gate.
+With Poetry use `poetry build` and `poetry run python scripts/verify_dist.py 0.1.1 --tag v0.1.1`. See the [release guide](docs/releases.md) for the actual publication gate.
 
 ## Known gaps
 
