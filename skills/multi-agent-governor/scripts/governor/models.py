@@ -136,6 +136,9 @@ class DocsAdrReport:
     broken_doc_links: list[str] = field(default_factory=list)
     stale_release_claims: list[str] = field(default_factory=list)
     changelog_issues: list[str] = field(default_factory=list)
+    agents_md_commits_stale: int = -1
+    agents_md_warnings: list[str] = field(default_factory=list)
+    agents_md_path: str | None = None
 
 
 @dataclass
@@ -144,10 +147,12 @@ class StructureReport:
     source_lines: int = 0
     test_files: int = 0
     test_lines: int = 0
-    hotspot_threshold: int = 800
-    shaving_zone_floor: int = 720
-    over_threshold_files: list[str] = field(default_factory=list)
-    shaving_zone_files: list[str] = field(default_factory=list)
+    soft_threshold: int = 1000
+    hard_threshold: int = 2000
+    large_file_growth_threshold: int = 150
+    over_ceiling_files: list[str] = field(default_factory=list)
+    watch_band_files: list[str] = field(default_factory=list)
+    exempted_large_files: list[str] = field(default_factory=list)
     duplicate_signals: list[str] = field(default_factory=list)
 
 

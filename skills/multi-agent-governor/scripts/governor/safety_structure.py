@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import fnmatch
 from pathlib import Path
 import re
 import shutil
@@ -129,21 +130,84 @@ def scan_diff_safety(wt: Path, base: str) -> list[str]:
     return sorted(set(hits))[:25]
 
 
-def scan_hotspots(wt: Path, files: list[str], threshold: int) -> list[str]:
-    hotspots: list[str] = []
-    for rel in files:
-        if Path(rel).suffix.lower() not in SOURCE_EXTS or is_test_path(rel):
+def parse_large_file_exemptions(config: dict[str, object]) -> list[str]:
+    raw = config.get("large_file_exemptions", [])
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
+        raise ValueError("large_file_exemptions must be a list of path globs")
+    return [item.strip().replace("\\", "/") for item in raw]
+
+
+def is_large_file_exempt(rel_path: str, exemptions: list[str]) -> bool:
+    norm = rel_path.replace("\\", "/")
+    return any(fnmatch.fnmatchcase(norm, pat) for pat in exemptions)
+
+
+def _worktree_net_line_deltas(wt: Path, compare_ref: str) -> dict[str, int] | None:
+    base = run_git(wt, "merge-base", compare_ref, "HEAD")
+    if base.returncode == 1:
+        return None
+    base.check_returncode()
+    proc = run_git(wt, "diff", "--numstat", "-z", "--find-renames", base.stdout.strip(), "--")
+    proc.check_returncode()
+    deltas: dict[str, int] = {}
+    records = iter(proc.stdout.split("\0"))
+    for record in records:
+        if not record:
             continue
-        full = wt / rel
-        if not full.is_file():
+        added_s, deleted_s, rel = record.split("\t", 2)
+        if not rel:  # NUL-delimited rename records carry old and new names separately.
+            next(records)
+            rel = next(records)
+        if added_s == deleted_s == "-":  # Git reports no line counts for binary content.
+            continue
+        deltas[rel] = int(added_s) - int(deleted_s)
+    return deltas
+
+
+def _untracked_files(wt: Path) -> set[str]:
+    proc = run_git(wt, "ls-files", "-z", "--others", "--exclude-standard")
+    proc.check_returncode()
+    return set(filter(None, proc.stdout.split("\0")))
+
+
+def scan_hotspots(
+    wt: Path,
+    files: list[str],
+    soft_threshold: int,
+    hard_threshold: int = 2000,
+    compare_ref: str | None = None,
+    growth_threshold: int = 150,
+    exemptions: list[str] | None = None,
+) -> list[str]:
+    exempt_patterns = exemptions or []
+    deltas = _worktree_net_line_deltas(wt, compare_ref) if compare_ref else {}
+    untracked = _untracked_files(wt) if compare_ref else set()
+    hotspots: list[str] = []
+    if deltas is None:
+        hotspots.append(f"net growth not checked: no common ancestor with {compare_ref}")
+        deltas = {}
+    for rel in set(files).union(deltas, untracked):
+        norm = rel.replace("\\", "/")
+        if Path(norm).suffix.lower() not in SOURCE_EXTS or is_test_path(norm):
+            continue
+        if is_large_file_exempt(norm, exempt_patterns):
+            continue
+        full = wt / norm
+        if full.is_symlink() or not full.is_file():
             continue
         try:
             with full.open(encoding="utf-8", errors="replace") as handle:
                 count = sum(1 for _ in handle)
         except OSError:
             continue
-        if count >= threshold:
-            hotspots.append(f"{rel} ({count} lines)")
+        net_delta = deltas.get(norm, count if norm in untracked else 0)
+        if count >= hard_threshold:
+            delta_note = f", +{net_delta} net" if net_delta > 0 else ""
+            hotspots.append(f"{norm} ({count} lines{delta_note}; >= {hard_threshold} ceiling)")
+        elif count >= soft_threshold and net_delta >= growth_threshold:
+            hotspots.append(
+                f"{norm} ({count} lines, +{net_delta} net; growing in {soft_threshold}-{hard_threshold - 1} watch band)"
+            )
     return sorted(hotspots)
 
 
@@ -153,12 +217,18 @@ def is_dep_file(rel_path: str) -> bool:
 
 
 def audit_structure(
-    repo: Path, compare_ref: str, hotspot_threshold: int, config: dict[str, object]
+    repo: Path,
+    compare_ref: str,
+    soft_threshold: int,
+    config: dict[str, object],
+    hard_threshold: int = 2000,
+    growth_threshold: int = 150,
 ) -> StructureReport:
-    shaving_floor = int(hotspot_threshold * 0.90)
+    exemptions = parse_large_file_exemptions(config)
     report = StructureReport(
-        hotspot_threshold=hotspot_threshold,
-        shaving_zone_floor=shaving_floor,
+        soft_threshold=soft_threshold,
+        hard_threshold=hard_threshold,
+        large_file_growth_threshold=growth_threshold,
     )
     tree_proc = run_git(repo, "ls-tree", "-r", "--name-only", compare_ref)
     if tree_proc.returncode != 0:
@@ -173,8 +243,9 @@ def audit_structure(
         return report
 
     blobs = batch_read_git_files(repo, compare_ref, code_paths)
-    over_items: list[tuple[int, str]] = []
-    shaving_items: list[tuple[int, str]] = []
+    over_ceiling_items: list[tuple[int, str]] = []
+    watch_band_items: list[tuple[int, str]] = []
+    exempted_items: list[tuple[int, str]] = []
     src_helpers: dict[str, set[str]] = defaultdict(set)
     test_helpers: dict[str, set[str]] = defaultdict(set)
 
@@ -205,10 +276,12 @@ def audit_structure(
         else:
             report.source_files += 1
             report.source_lines += lines
-            if lines >= hotspot_threshold:
-                over_items.append((lines, rel))
-            elif lines >= shaving_floor:
-                shaving_items.append((lines, rel))
+            if lines >= soft_threshold and is_large_file_exempt(rel, exemptions):
+                exempted_items.append((lines, rel))
+            elif lines >= hard_threshold:
+                over_ceiling_items.append((lines, rel))
+            elif lines >= soft_threshold:
+                watch_band_items.append((lines, rel))
 
         target_map = test_helpers if in_test else src_helpers
         for m in HELPER_DEF_RE.finditer(text):
@@ -223,10 +296,12 @@ def audit_structure(
             if regex.search(text):
                 probe_hits[pname].add(rel)
 
-    over_items.sort(reverse=True)
-    shaving_items.sort(reverse=True)
-    report.over_threshold_files = [f"{rel} ({n} lines)" for n, rel in over_items[:15]]
-    report.shaving_zone_files = [f"{rel} ({n} lines)" for n, rel in shaving_items[:15]]
+    over_ceiling_items.sort(reverse=True)
+    watch_band_items.sort(reverse=True)
+    exempted_items.sort(reverse=True)
+    report.over_ceiling_files = [f"{rel} ({n} lines)" for n, rel in over_ceiling_items[:15]]
+    report.watch_band_files = [f"{rel} ({n} lines)" for n, rel in watch_band_items[:15]]
+    report.exempted_large_files = [f"{rel} ({n} lines)" for n, rel in exempted_items[:15]]
 
     signals: list[tuple[int, str]] = []
     for pname, _, pscope, pmin in custom_probes:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-02
+
+- Gate 4 lists large source files for review starting at 1,000 lines. A non-exempt file triggers an alert at 2,000 lines, or if it grows by at least 150 net lines into or within the watch band. `hotspot_lines` and `--hotspot-lines` remain aliases for the soft limit.
+- **JSON migration:** In `structure`, use `watch_band_files`, `over_ceiling_files`, and `exempted_large_files` instead of `shaving_zone_files` and `over_threshold_files`. The thresholds are now `soft_threshold`, `hard_threshold`, and `large_file_growth_threshold`, replacing `hotspot_threshold` and `shaving_zone_floor`.
+- Gate 6 flags agent instructions that may need a review. It reports stale release claims and pins by file and line, including fenced quickstarts and setup defaults, without flagging labeled upgrade baselines. It does not edit the audited files.
+
 ## [0.1.2] - 2026-12-02
 
 - CI and releases now use the Node 24 versions of the checkout, uv setup, and artifact upload and download actions. The auditor, installer, and their runtime requirements are unchanged.
@@ -17,6 +23,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.2.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.0
 [0.1.2]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.2
 [0.1.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.1
 [0.1.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.0

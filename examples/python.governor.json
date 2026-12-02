@@ -1,6 +1,8 @@
 {
   "base": "main",
-  "hotspot_lines": 600,
+  "soft_lines": 800,
+  "hard_lines": 1600,
+  "large_file_growth_lines": 150,
   "min_free_gb": 25,
   "adr_dir": "docs/adr",
   "duplication_probes": [

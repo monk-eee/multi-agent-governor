@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +18,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(REPO_ROOT))
 
 import audit_governance  # noqa: E402
-from governor.docs_adr import audit_readme_badges  # noqa: E402
+from governor.docs_adr import audit_docs_and_adrs, audit_readme_badges  # noqa: E402
 from governor.forge import audit_ci_health, audit_maintenance, classify_dependency_pr  # noqa: E402
 from governor.git_ops import detect_remote_host, parse_ado_repo, parse_github_repo  # noqa: E402
 from governor.safety_structure import audit_disk_health, scan_diff_safety  # noqa: E402
@@ -34,6 +36,14 @@ def _git(cwd: Path, *args: str) -> str:
         check=True,
     )
     return proc.stdout.strip()
+
+
+def setUpModule() -> None:
+    # A Git hook exports its own index and repo paths. Fixture worktrees need their own.
+    for key in _git(REPO_ROOT, "rev-parse", "--local-env-vars").splitlines():
+        value = os.environ.pop(key, None)
+        if value is not None:
+            unittest.addModuleCleanup(os.environ.__setitem__, key, value)
 
 
 def _init_repo(root: Path) -> Path:
@@ -103,14 +113,20 @@ class MultiAgentGovernorTests(unittest.TestCase):
             self.assertIn("src/go.go:", joined)
             self.assertNotIn("ok_test.rs", joined)
 
-    def test_gate4_shaving_zone_and_rule_of_three_duplication(self) -> None:
+    def test_gate4_soft_hard_band_growth_exemptions_and_duplication(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp) / "repo")
+            base = Path(tmp)
+            repo = _init_repo(base / "repo")
             (repo / "src").mkdir()
+            (repo / "src" / "generated").mkdir()
             (repo / "tests").mkdir()
             (repo / ".github").mkdir()
-            # 1 file in shaving zone (75 lines for threshold=80 => floor=72)
-            (repo / "src" / "shaved.rs").write_text("// line\n" * 75, encoding="utf-8")
+            # 1 file in informational soft watch band (110 lines for soft=100, hard=200)
+            (repo / "src" / "cohesive.rs").write_text("// line\n" * 110, encoding="utf-8")
+            # 1 file over hard ceiling (210 lines >= 200)
+            (repo / "src" / "giant.rs").write_text("// line\n" * 210, encoding="utf-8")
+            # 1 exempted generated file over hard ceiling (220 lines)
+            (repo / "src" / "generated" / "table.rs").write_text("// line\n" * 220, encoding="utf-8")
             # 4 test files sharing exact helper signature (triggers >=4 tests rule + >=3 custom probe)
             for idx in range(4):
                 (repo / "tests" / f"suite_{idx}.rs").write_text(
@@ -119,7 +135,10 @@ class MultiAgentGovernorTests(unittest.TestCase):
             (repo / ".github" / "governor.json").write_text(
                 json.dumps(
                     {
-                        "hotspot_lines": 80,
+                        "soft_lines": 100,
+                        "hard_lines": 200,
+                        "large_file_growth_lines": 20,
+                        "large_file_exemptions": ["src/generated/*"],
                         "duplication_probes": [
                             {
                                 "name": "harness probe",
@@ -135,12 +154,64 @@ class MultiAgentGovernorTests(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "structure test")
 
+            # Small fix (+2 net lines) in watch-band file stays quiet; growing branch (+25 net) alerts.
+            wt_small = base / "wt-small"
+            wt_grow = base / "wt-grow"
+            _git(repo, "worktree", "add", "-b", "fix/small-edit", str(wt_small))
+            _git(repo, "worktree", "add", "-b", "feat/grow-big", str(wt_grow))
+
+            (wt_small / "src" / "cohesive.rs").write_text("// line\n" * 112, encoding="utf-8")
+            _git(wt_small, "mv", "src/cohesive.rs", "src/renamed.rs")
+            (wt_small / "src" / "generated" / "table.rs").write_text("// line\n" * 260, encoding="utf-8")
+            (wt_grow / "src" / "cohesive.rs").write_text("// line\n" * 135, encoding="utf-8")
+            (wt_grow / "src" / "giant.rs").write_text("// line\n" * 215, encoding="utf-8")
+            (wt_grow / "new package").mkdir()
+            (wt_grow / "new package" / "module.rs").write_text("// line\n" * 100, encoding="utf-8")
+
             report = audit_governance.run_audit(repo, base="main", skip_forge=True)
-            self.assertEqual(report.structure.shaving_zone_floor, 72)
-            self.assertEqual(len(report.structure.shaving_zone_files), 1)
-            self.assertTrue(any("src/shaved.rs (75 lines)" in s for s in report.structure.shaving_zone_files))
-            self.assertTrue(any("harness probe" in s for s in report.structure.duplicate_signals))
-            self.assertTrue(any("`start_harness()`" in s for s in report.structure.duplicate_signals))
+            st = report.structure
+            self.assertEqual(st.soft_threshold, 100)
+            self.assertEqual(st.hard_threshold, 200)
+            self.assertEqual(st.large_file_growth_threshold, 20)
+            self.assertEqual(st.watch_band_files, ["src/cohesive.rs (110 lines)"])
+            self.assertEqual(st.over_ceiling_files, ["src/giant.rs (210 lines)"])
+            self.assertEqual(st.exempted_large_files, ["src/generated/table.rs (220 lines)"])
+            self.assertTrue(any("harness probe" in s for s in st.duplicate_signals))
+            self.assertTrue(any("`start_harness()`" in s for s in st.duplicate_signals))
+
+            small_wt = next(w for w in report.worktrees if w.branch == "fix/small-edit")
+            self.assertEqual(small_wt.hotspots, [])
+
+            grow_wt = next(w for w in report.worktrees if w.branch == "feat/grow-big")
+            joined = "\n".join(grow_wt.hotspots)
+            self.assertIn("src/cohesive.rs (135 lines, +25 net; growing in 100-199 watch band)", joined)
+            self.assertIn("src/giant.rs (215 lines, +5 net; >= 200 ceiling)", joined)
+            self.assertIn("new package/module.rs (100 lines, +100 net; growing in 100-199 watch band)", joined)
+
+    def test_gate4_legacy_hotspot_lines_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / "src").mkdir()
+            (repo / ".github").mkdir()
+            (repo / "src" / "medium.rs").write_text("// line\n" * 90, encoding="utf-8")
+            (repo / ".github" / "governor.json").write_text(
+                json.dumps({"hotspot_lines": 80}), encoding="utf-8"
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "legacy alias test")
+
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            self.assertEqual(report.structure.soft_threshold, 80)
+            self.assertEqual(report.structure.hard_threshold, 2000)
+            self.assertEqual(report.structure.watch_band_files, ["src/medium.rs (90 lines)"])
+            self.assertEqual(report.structure.over_ceiling_files, [])
+
+            positional = audit_governance.run_audit(repo, "main", 1200, True)
+            self.assertEqual(positional.structure.soft_threshold, 1200)
+            self.assertEqual(positional.structure.hard_threshold, 2000)
+            self.assertIn("--skip-forge", positional.maintenance.note)
+            with self.assertRaisesRegex(ValueError, "hard_lines"):
+                audit_governance.run_audit(repo, skip_forge=True, soft_lines=200, hard_lines=100)
 
     def test_gate6_adrs_links_and_readme_badges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,6 +364,166 @@ class MultiAgentGovernorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match package version v1.2.3"):
                 verify(Path(dist), "1.2.3", "v1.2.4")
 
+    def test_gate6_agents_md_freshness_and_governor_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / ".github").mkdir()
+            (repo / ".github" / "governor.json").write_text(
+                json.dumps({"agents_md_max_stale_commits": 2}), encoding="utf-8"
+            )
+            (repo / "AGENTS.md").write_text("# Agents\nFollow repo conventions.\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "add agents and governor config")
+
+            for i in range(2):
+                (repo / f"file_{i}.txt").write_text(f"change {i}\n", encoding="utf-8")
+                _git(repo, "add", ".")
+                _git(repo, "commit", "-m", f"change {i}")
+
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            da = report.docs_adr
+            self.assertEqual(da.agents_md_commits_stale, 2)
+            joined = "\n".join(da.agents_md_warnings)
+            self.assertIn("not been updated in 2 commits", joined)
+            self.assertIn("does not reference .github/governor.json", joined)
+            self.assertEqual(_git(repo, "status", "--porcelain"), "")
+
+    def test_gate6_instruction_fallback_and_release_drift_use_the_comparison_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            gh = repo / ".github"
+            gh.mkdir()
+            (gh / "copilot-instructions.md").write_text("Run the tests.\n", encoding="utf-8")
+            (gh / "governor.md").write_text("Review the docs.\n", encoding="utf-8")
+            _git(repo, "add", ".github")
+            _git(repo, "commit", "-m", "add fallback instructions")
+            _git(repo, "tag", "v0.9.0")
+            _git(repo, "switch", "-c", "other-release")
+            _git(repo, "commit", "--allow-empty", "-m", "unmerged release")
+            _git(repo, "tag", "v9.0.0")
+            _git(repo, "switch", "main")
+            for i in range(10):
+                _git(repo, "commit", "--allow-empty", "-m", f"work {i}")
+
+            (gh / "governor.md").unlink()
+            (repo / "AGENTS.md").write_text("See the GoVeRnOr.\n", encoding="utf-8")
+            report = audit_docs_and_adrs(repo, "main", {}, [])
+            self.assertEqual(report.agents_md_commits_stale, 10)
+            self.assertEqual(len(report.agents_md_warnings), 1)
+            self.assertIn(".github/copilot-instructions.md", report.agents_md_warnings[0])
+            self.assertIn(".github/governor.md", report.agents_md_warnings[0])
+
+            _git(repo, "tag", "-a", "v0.10.0", "main~1", "-m", "release")
+            at_nine = audit_docs_and_adrs(repo, "main~1", {}, [])
+            self.assertEqual(at_nine.agents_md_commits_stale, 9)
+            self.assertEqual(at_nine.agents_md_warnings, report.agents_md_warnings)
+            full = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            self.assertTrue(any("v0.10.0" in w for w in full.docs_adr.agents_md_warnings))
+            with patch("sys.stdout", new_callable=StringIO) as output:
+                audit_governance.print_text(full)
+            self.assertIn(".github/copilot-instructions.md freshness: 10", output.getvalue())
+
+            _git(repo, "add", "AGENTS.md")
+            _git(repo, "commit", "-m", "add root instructions")
+            refreshed = audit_docs_and_adrs(repo, "main", {}, [])
+            self.assertEqual(refreshed.agents_md_commits_stale, 0)
+            self.assertEqual(refreshed.agents_md_warnings, [])
+
+    def test_gate6_catches_stale_older_version_pins_after_new_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            _git(repo, "tag", "v0.1.0")
+            (repo / "README.md").write_text(
+                "Current release is currently `v0.2.0`.\n"
+                "```yaml\n"
+                "image: ghcr.io/org/app:0.2.0\n"
+                "uses: org/app/.github/actions/setup@v0.2.0\n"
+                "version: 'v0.2.0'\n"
+                "```\n"
+                "Get it at /releases/tag/v0.2.0 or /releases/download/v0.2.0/app.zip.\n"
+                "This is not a published `v0.3.0` release.\n"
+                "Upgrade rehearsal: pull ghcr.io/org/app:0.2.0.\n"
+                "Fixture version: v0.2.0\n"
+                "This predates /releases/tag/v0.2.0.\n"
+                "Historical example: org/app/setup@v0.2.0\n"
+                "See CHANGELOG for /releases/tag/v0.2.0.\n"
+                "Baseline image: ghcr.io/org/app:0.1.0\n"
+                "version: v0.2.0-rc.5\n"
+                "version: v0.2.01\n"
+                "version: v0.3.0\n"
+                "## Upgrade rehearsal\n"
+                "~~~sh\n"
+                "docker pull ghcr.io/org/app:0.1.0\n"
+                "~~~\n"
+                "### Retrying the rehearsal\n"
+                "Use org/app/setup@v0.2.0\n"
+                "## Current install\n"
+                "```sh\n"
+                "# Historical fixture mentioned in a shell comment\n"
+                "docker pull ghcr.io/org/app:0.1.0\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            extra = {
+                "docs/integrations.md": "```sh\ndocker pull ghcr.io/org/app:0.2.0\n```\n",
+                "docs/migrating-from-azurite.md": (
+                    "Pull ghcr.io/org/app:0.2.0. The fixture uses the old image.\n"
+                ),
+                "docs/releases.md": "/releases/download/v0.2.0/app.tgz\n",
+                "docs/testcontainers.md": 'new Container("ghcr.io/org/app:0.2.0")\n',
+                ".github/workflows/release-smoke.yml": '    default: "v0.2.0"\n',
+                ".github/actions/setup/action.yml": "    description: Release tag, for example v0.2.0\n",
+            }
+            for path, content in extra.items():
+                file = repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content, encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "v0.2.0 readme")
+            _git(repo, "tag", "v0.2.0")
+            (repo / "CHANGELOG.md").write_text("## [0.3.0] - 2026-12-02\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "v0.3.0")
+            _git(repo, "tag", "v0.3.0")
+
+            claims = audit_docs_and_adrs(repo, "main", {}, []).stale_release_claims
+            self.assertCountEqual(
+                [item.split(" ", 1)[0] for item in claims],
+                [f"README.md:{n}" for n in (1, 3, 4, 5, 7, 8, 27)]
+                + [f"{path}:{2 if path == 'docs/integrations.md' else 1}" for path in extra],
+            )
+            self.assertTrue(all("v0.3.0" in item for item in claims))
+
+    def test_gate6_configured_pin_docs_semver_and_complete_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / ".github").mkdir()
+            (repo / ".github/governor.json").write_text(
+                json.dumps({"version_pin_docs": ["guides/install.md"]}), encoding="utf-8"
+            )
+            (repo / "guides").mkdir()
+            (repo / "guides/install.md").write_text(
+                "```\n" + "version: v0.9.0\n" * 27 + "version: v0.10.0-rc.10\n```\n",
+                encoding="utf-8",
+            )
+            (repo / "README.md").write_text("currently v0.9.0\n", encoding="utf-8")
+            for tag in ("v0.9.0", "v0.10.0-rc.10", "v0.10.0-rc.2"):
+                _git(repo, "tag", tag)
+            config = {"version_pin_docs": ["guides/install.md"]}
+            pre = audit_docs_and_adrs(repo, "main", config, []).stale_release_claims
+            self.assertEqual(len(pre), 27)
+            self.assertTrue(all("latest tag is v0.10.0-rc.10" in hit for hit in pre))
+            _git(repo, "tag", "v0.10.0")
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            hits = report.docs_adr.stale_release_claims
+            self.assertEqual(len(hits), 28)
+            self.assertTrue(all(hit.startswith("guides/install.md:") for hit in hits))
+            self.assertIn("guides/install.md:29 ", hits[-1])
+            with patch("sys.stdout", new_callable=StringIO) as output:
+                audit_governance.print_text(report)
+            self.assertIn(hits[-1], output.getvalue())
+            with self.assertRaisesRegex(ValueError, "version_pin_docs"):
+                audit_docs_and_adrs(repo, "main", {"version_pin_docs": ["../outside.md"]}, [])
 
 if __name__ == "__main__":
     unittest.main()
