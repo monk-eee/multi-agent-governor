@@ -1,149 +1,99 @@
 # Multi-Agent Governor
 
+<p align="center">
+  <img src="assets/logo.jpg" width="600" alt="Multi-Agent Governor: a smiling robot inside a gear, with the tagline 7-Gate Copilot">
+</p>
+
 [![CI](https://github.com/monk-eee/multi-agent-governor/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/multi-agent-governor/actions/workflows/ci.yml)
 [![Release build](https://github.com/monk-eee/multi-agent-governor/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/multi-agent-governor/actions/workflows/release.yml)
 [![Release version](https://img.shields.io/github/v/release/monk-eee/multi-agent-governor)](https://github.com/monk-eee/multi-agent-governor/releases)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A strictly read-only **7-Gate Copilot Coordinator Skill & Custom Agent** for running multiple AI coding agents in parallel across isolated Git worktrees without merge collisions, structural bloat, doc/ADR drift, Dependabot rot, or silent CI flakes.
+Multi-Agent Governor shows what coding agents are changing in separate Git worktrees. If two agents edit the same file, the report names the file and both branches. An overlap doesn't necessarily mean there's a conflict, but it tells you which changes to review together.
 
-Works out of the box with **GitHub** (`gh` CLI) and **Azure DevOps** (`az` CLI / ADO MCP), across **Rust, Python, TypeScript/JavaScript, C#/.NET, and Go** repositories. Zero external Python dependencies (pure standard library, Python 3.10+, PEP 723 compatible with `uv run`).
+You can read the report yourself or ask the [Copilot agent](agents/multi-agent-governor.agent.md) to suggest a merge order. The [skill](skills/multi-agent-governor/SKILL.md) describes how it uses the report. The audit doesn't merge pull requests or delete branches.
 
-[Onboarding](ONBOARDING.md) · [Developer guide](DEVELOPER.md) · [Contributing](CONTRIBUTING.md) · [Agent instructions](AGENTS.md) · [Decisions](docs/adr.d/README.md) · [Release guide](docs/releases.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+## Quick start
 
----
+### Install
 
-## Why Use a Read-Only Governor?
-
-When you run 2–5 coding agents in parallel worktrees on one repository, velocity explodes — and five subtle failure modes appear fast:
-
-1. **Silent merge collisions & Git/disk rot** — two workers edit the same module, stale branches pile up, and duplicate `target/` / `node_modules/` directories eat 100+ GB of disk space.
-2. **Horizontal file-shaving bloat** — workers split files at 790 lines to dodge an 800-line lint rule instead of extracting shared abstractions, duplicating test harnesses and helpers across 10–30 files.
-3. **Doc & ADR drift** — ADRs ship as `Proposed`, two branches pick the same ADR number, index links break, or `README.md` still says "no releases yet" after `v0.1.0` ships.
-4. **Silent CI flakes & red badges** — PR checks look green while a nightly/release workflow fails, a flaky job succeeds on retry without getting fixed, or a README workflow badge turns red because it lacks `?event=push`.
-5. **Parked workers & Dependabot backlog** — a worker finishes or hits a blocker and sits idle while Dependabot PRs and open issues pile up.
-
-The **Multi-Agent Governor** runs in its own coordinator chat, never touches another worker's worktree, runs one deterministic read-only audit script every cycle, and keeps every worker cleanly utilized and moving in lockstep.
-
----
-
-## Recommended Model Setup
-
-- **Coordinator (Governor) chat:** Use a Copilot model that can run tools, read Git output and follow the seven-gate checklist. No specific model is required.
-- **Worker chats:** Use whichever coding model best fits each worker's track (feature implementation, refactoring/consolidation, live testing, or docs). Each worker runs in its own isolated Git worktree.
-
----
-
-## The Seven Gates
-
-| Gate | What It Audits Every Cycle |
-| --- | --- |
-| **1. Isolation, Merge, Git & Disk Hygiene** | Cross-worktree dirty/committed file overlaps, `git merge-tree` dry-runs, rebase drift, merged local/remote branches, unmerged orphans, completed worktrees, and free disk space + per-worktree build cache GB (`min_free_gb`). |
-| **2. Conformance & Evidence Honesty** | Optional `specs/conformance/*.json` manifests and repo-declared `extra_checks` scripts — rejects parity over-claiming without recorded evidence. |
-| **3. Anti-Fossilization** | Tracks unverified ADR assumptions, temporary workarounds, and `known-difference` debt ratios so shortcuts cannot harden permanently. |
-| **4. Complexity, Structure & Safety** | Multi-language safety scans on added non-test lines (**Rust, Python, JS/TS, C#/.NET, Go**), `>800`-line hotspots, **shaving-zone detection** (`720–799` lines), **Rule-of-Three duplication signals** (`>= 3` files + custom `duplication_probes`), dependency diffs, and periodic **Net-Negative-LOC Consolidation Passes**. |
-| **5. Maintenance Leg** | Open Dependabot / Renovate PRs (diff-verified before merge, detects lockstep pins like `Dockerfile` vs `rust-toolchain.toml` / `.python-version` / `global.json`) and open GitHub issues / ADO work items (highlighting issues already fixed in recent commits). |
-| **6. Doc & ADR Housekeeping** | Merged ADRs left `Proposed`/`Draft`, ADR numbering gaps/duplicates, cross-worktree ADR number collisions before merge, unindexed ADRs, broken relative Markdown links, and stale post-release claims / `CHANGELOG.md` headers. |
-| **7. CI Health & Badge Hygiene** | Recent runs across **all** GitHub Actions workflows (`gh run list`) or Azure Pipelines (`az pipelines runs list`), base-branch push status, active vs. superseded flakes, recurring failed job counts, and README workflow badge `?event=push` hygiene. |
-
----
-
-## Quick Start
-
-### 1. Install into `~/.copilot/`
-
-Download a wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For example, to install v0.1.0 without installing anything into system Python:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.1.1, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.1.0-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.1.1-py3-none-any.whl multi-agent-governor-install
 ```
 
-The installer copies the skill, custom agent, and MIT notice. Pass `--target` to try it in a different directory or `--uninstall` to remove those files. The release workflow does not publish to PyPI.
+This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
 
 From a clone, use the project environment instead:
 
 ```sh
 uv sync --locked
 uv run --locked python install.py
-# For live development from a persistent clone, add --symlink.
 ```
 
-For the Poetry equivalent, see the [developer guide](DEVELOPER.md).
+Add `--symlink` to the installer command if you want your edits in the clone to show up in Copilot. If you use Poetry, follow the [developer guide](DEVELOPER.md).
 
-### 2. Optional: Add Per-Repo Extensions
+### Set up the agents
 
-Copy one of the starter presets from `examples/` into your repository's `.github/governor.json` (and optionally `.github/governor.md`):
+You can run the audit on one checkout without Copilot. To coordinate multiple workers:
 
-- [examples/rust.governor.json](examples/rust.governor.json)
-- [examples/dotnet.governor.json](examples/dotnet.governor.json)
-- [examples/typescript.governor.json](examples/typescript.governor.json)
-- [examples/python.governor.json](examples/python.governor.json)
-- [examples/governor.md](examples/governor.md)
+1. Give each worker a task and a named branch in a separate Git worktree **from the same clone**. For example, from the checkout you'll use for the coordinator:
 
-### 3. Run the Audit Script Directly
+   ```sh
+   git worktree add -b docs/guide ../worker-docs main
+   git worktree add -b fix/installer ../worker-installer main
+   git worktree list
+   ```
 
-```bash
-# Full 7-gate audit (with GitHub/ADO forge checks)
-uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo /path/to/repo
+2. Open one worker in `../worker-docs` and the other in `../worker-installer`. They can use different models. Check that `git worktree list` shows both branches and that the coordinator can read both folders. Two chats sharing one folder look like one set of edits. A separate clone won't appear, even if it points to the same remote.
+3. Open a separate Copilot chat with the `multi-agent-governor` agent. To know who is finished or blocked, it needs to be able to list and read the worker sessions. If your host doesn't expose those sessions, you can still read the Git report and relay instructions yourself. The coordinator asks before messaging workers unless you've already given it permission for the session.
 
-# Offline / local-only audit (skip GitHub/ADO CLI calls)
-uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo /path/to/repo --skip-forge
+### Run an audit
 
-# Machine-readable JSON output
-uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo /path/to/repo --json
+Start in a repository you trust. Its `.github/governor.json` can define `extra_checks` that run commands with your permissions, even with `--skip-forge`. See [Security](SECURITY.md) for details.
+
+To check the current repository without looking up pull requests, issues, or CI runs:
+
+```sh
+uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo . --skip-forge
 ```
 
-Run audits only on repositories you trust: configured `extra_checks` execute local commands even with `--skip-forge`. See the [security policy](SECURITY.md).
+No GitHub or Azure DevOps login is needed for the local checks. To include PRs, issues, and CI, leave out `--skip-forge` and sign in with `gh` for GitHub or `az` with the Azure DevOps extension. Your account needs read access to that data. Add `--json` for machine-readable output.
 
-### 4. Use in Copilot / VS Code
+The base branch defaults to `main`. Use `--base develop`, for example, if that's where you merge. The audit doesn't fetch: it uses the last-fetched `origin/<base>` if available, otherwise the local base branch.
 
-1. Open a coordinator chat using the **`multi-agent-governor`** custom agent.
-2. Open 2–5 worker chats in separate Git worktrees on independent tracks.
-3. Ask the coordinator to run an initial audit, then drive coordination with **`"next cycle"`** whenever you want a fresh 7-gate sweep, merge order, CI/Dependabot triage, and next-track worker routing.
+The **overlap check** sees saved, uncommitted edits; workers don't have to commit or push first. The **merge check** compares each worker's committed branch with the base. A clean result doesn't tell you whether two workers' branches will merge with each other or whether their code passes tests.
 
----
+In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again.
 
-## Repository Layout
+## What the audit checks
 
-```text
-multi-agent-governor/
-├── agents/
-│   └── multi-agent-governor.agent.md          # Custom agent definition
-├── skills/
-│   └── multi-agent-governor/
-│       ├── SKILL.md                           # 7-gate workflow & scorecard spec
-│       └── scripts/
-│           ├── audit_governance.py            # Thin PEP 723 CLI entrypoint
-│           └── governor/
-│               ├── models.py                  # Typed dataclasses for all 7 gates
-│               ├── git_ops.py                 # Worktrees, merge-tree, Git hygiene, URL parsers
-│               ├── safety_structure.py        # Multi-lang safety, shaving zone, Rule-of-Three, disk health
-│               ├── docs_adr.py                # ADR lifecycle/numbering/collisions, links, badge hygiene
-│               ├── forge.py                   # GitHub (gh) & Azure DevOps (az) maintenance + CI health
-│               ├── extensions.py              # .github/governor.json checks, tallies, conformance
-│               └── render.py                  # Compact scorecard renderer
-├── examples/                                  # Rust, .NET, TypeScript, Python presets + governor.md
-├── tests/
-│   └── test_audit_governance.py               # Zero-dependency unittest suite
-├── install.py                                 # Checkout installer entry point
-├── multi_agent_governor/                      # Packaged installer
-├── pyproject.toml                             # Version, build metadata, license and CLI
-└── .github/workflows/                         # Cross-platform CI and tag-gated releases
-```
+| Check | What you'll find in the report |
+| --- | --- |
+| 1. Worktrees | Files changed in more than one worktree, dry-run merge results against the base branch, branches to review for cleanup, and disk usage. |
+| 2. Conformance | Counts of operations by their recorded status, if the repository has conformance manifests. The counts don't independently verify those operations. |
+| 3. Assumptions in decision records | Architecture decision records (ADRs) containing phrases like "unverified" or "still a guess". ADRs aren't required to run the audit. |
+| 4. Code changes | Large files, repeated test helpers, dependency file changes, and patterns to review in new Rust, Python, JavaScript/TypeScript, C#, or Go code. |
+| 5. Maintenance | Open Dependabot or Renovate pull requests and their check status, plus GitHub issues or Azure DevOps work items. |
+| 6. Documentation | Gaps or duplicates in ADR numbering, broken relative links, and release notes that still describe a tagged version as unreleased. |
+| 7. CI | Recent GitHub Actions or Azure Pipelines runs, jobs that fail repeatedly, and README badges that aren't scoped to push events. |
 
----
+You don't need a config file to get started. To change the base branch or thresholds, copy a [Python](examples/python.governor.json), [Rust](examples/rust.governor.json), [.NET](examples/dotnet.governor.json), or [TypeScript](examples/typescript.governor.json) example to `.github/governor.json`. For instructions specific to your project, add a `.github/governor.md` like [this example](examples/governor.md).
 
-## Running Tests
+## Development
 
-```bash
+From a clone, run the tests with:
+
+```sh
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-The tests need Git but no third-party Python packages. See [DEVELOPER.md](DEVELOPER.md) for Poetry, pre-commit, and a clean-wheel smoke test.
+The [onboarding guide](ONBOARDING.md) walks through a report. The [developer guide](DEVELOPER.md) covers uv, Poetry, pre-commit, and testing a built wheel.
 
----
+[Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md) · [Architecture decisions](docs/adr.d/README.md) · [Changelog](CHANGELOG.md) · [Release guide](docs/releases.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE).
