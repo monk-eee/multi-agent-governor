@@ -2,6 +2,8 @@
 
 Report a suspected vulnerability through [GitHub private vulnerability reporting](https://github.com/monk-eee/multi-agent-governor/security/advisories/new), not in a public issue or PR. If the form is unavailable, ask a maintainer for a private channel without disclosing the issue. Include the affected version or commit, operating system, impact, and a minimal synthetic example. Do not attach live tokens, internal repository names, or unredacted audit output.
 
+Dependabot alerts and security updates are enabled for this repository. Where a fix is available, Dependabot can open a PR; it still has to pass the usual checks. Routine GitHub Actions bumps are [grouped monthly](.github/dependabot.yml).
+
 ## What to trust
 
 The auditor invokes local Git and can query a forge using credentials already available to `gh` or `az`. The auditor's own checks do not change the target repository. **It is not a sandbox:** a target's `.github/governor.json` can specify `extra_checks` that run with your user's permissions. Inspect that file before auditing a repository you did not author. `--skip-forge` does not disable those commands.
