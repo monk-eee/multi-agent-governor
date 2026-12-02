@@ -12,7 +12,8 @@ Act as a **strictly read-only** coordinator, conformance auditor, Git/disk hygie
 Keep this skill's **core** stable and project-agnostic (the 7 gates + steering discipline). Extend it per repository without editing the core by adding optional project files:
 
 - **`.github/governor.json`** (machine-checked by `audit_governance.py`):
-  - Overrides `base` branch, `hotspot_lines` threshold, `min_free_gb` disk threshold, and optional `adr_dir`.
+  - Overrides `base` branch, `soft_lines` / `hard_lines` / `large_file_growth_lines` / `large_file_exemptions`, `min_free_gb` disk threshold, and optional `adr_dir`.
+  - Sets `agents_md_max_stale_commits` (non-negative integer, default `50`) and optionally replaces the release-pin document list with `version_pin_docs` (repository-relative file paths).
   - Declares `extra_checks` (read-only project scripts such as conformance/recording audits).
   - Declares `tallies` (project-specific running ledgers) counted automatically every cycle.
   - Declares `duplication_probes` (Rule-of-Three repo-specific regex probes for repeated helpers across files).
@@ -67,11 +68,14 @@ Run these steps on every cycle (initial check and each `"next cycle"` follow-up)
      - **JS/TS:** flag new `@ts-ignore`, `@ts-nocheck`, or unguarded `as any` casts in core paths.
      - **C#/.NET:** flag `.Result`, `.GetAwaiter().GetResult()`, empty `catch {}`, or `#pragma warning disable`.
      - **Go:** flag `panic(...)` in library/request paths or `_ = err`.
-   - Inspect flagged file-size hotspots (`>= hotspot_lines`, default `800`) and any new dependency additions in manifests.
+   - Inspect flagged large-file alerts and any new dependency additions in manifests:
+     - **Soft watch band (`soft_lines` to `hard_lines - 1`, default `1000–1999`):** informational only. Do **not** force artificial splits on a cohesive module just for crossing `soft_lines` — split only when a file owns multiple distinct responsibilities or causes worktree overlap.
+     - **Growth alert (`>= soft_lines` with `>= large_file_growth_lines` net added lines, default `+150`):** flags large files actively ballooning on a branch before they turn into god-files.
+     - **Hard ceiling (`>= hard_lines`, default `2000`):** real Gate 4 trigger requiring refactoring or an explicit `large_file_exemptions` pattern in `.github/governor.json` (e.g., generated code or lookup tables).
    - **Structural bloat & duplication check:** Review the script's `StructureReport`:
-     - Track `src` and `tests` file/line growth and flag **shaving-zone** files (`720–799` lines) where agents split files horizontally to dodge the `800`-line limit instead of extracting shared abstractions.
+     - Track `src` and `tests` file/line growth alongside `over_ceiling_files`, `watch_band_files`, and `exempted_large_files`.
      - Review **Rule-of-Three duplication signals** (exact helper signatures duplicated across `>= 3` files + repo-configured `duplication_probes`).
-     - **Consolidation cadence:** Every ~10–15 feature PRs (or when shaving-zone files `>= 5` or `duplicate_signals >= 3`), schedule a dedicated **Net-Negative-LOC Consolidation Pass** on an available worker (consolidating shared test harnesses, persistence/protocol helpers, and eliminating boilerplate with zero behavior change).
+     - **Consolidation cadence:** Every ~10–15 feature PRs (or when `over_ceiling_files >= 1`, `duplicate_signals >= 3`, or large files are actively growing across branches), schedule a dedicated **Net-Negative-LOC Consolidation Pass** on an available worker (consolidating shared test harnesses, persistence/protocol helpers, and eliminating boilerplate with zero behavior change).
 
 6. **Gate 5 — Maintenance Leg (Dependabot / Dependency PRs & Open Issues)**
    - Inspect open bot dependency PRs (`dependabot[bot]`, `renovate[bot]` on GitHub via `gh`, or active bot PRs on Azure DevOps via `az repos pr list` / ADO MCP):
@@ -87,7 +91,8 @@ Run these steps on every cycle (initial check and each `"next cycle"` follow-up)
      - **ADR lifecycle drift:** flag merged ADRs still marked `Proposed` or `Draft` once implemented (or superseded without a `Superseded by` link), and route an atomic doc update to a worker.
      - **ADR numbering & index integrity:** catch gaps, duplicate numbers, cross-worktree ADR number collisions *before* merge, unindexed ADRs missing from `docs/adr.d/README.md`, and broken index links.
      - **Cross-doc & link integrity:** catch broken relative Markdown links across `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `AGENTS.md`, and `docs/**/*.md`.
-     - **Stale release/feature claims:** catch outdated claims (e.g., "no releases published yet" after `v*` tags exist, or `CHANGELOG.md` marking a released tag as `Unreleased`) and route updates before/after releases.
+     - **Release claims and pins:** inspect `stale_release_claims` and `changelog_issues`. Check for a tagged version called unpublished or `Unreleased`, and for older pins presented as current in release guides, fenced container/Action snippets, and release-smoke or setup-action YAML. Compare SemVer tags numerically; leave intentional upgrade fixtures and historical examples alone.
+     - **Agent instructions:** inspect `agents_md_commits_stale` and `agents_md_warnings` for the committed `AGENTS.md` or fallback `.github/copilot-instructions.md`. Review after the configured commit threshold, or after 10 commits if a newer release is in the comparison branch's history. Check for a mention of `governor` when that branch has a governor config or rules file. Route a reviewable refresh PR to a worker; never edit the instructions as part of the audit.
 
 8. **Gate 7 — CI Health, Flake Triage & README Badge Hygiene**
    - Review the script's `CiHealthReport` across **all workflows** (GitHub Actions via `gh run list`, Azure Pipelines via `az pipelines runs list` / `ado-pipelines_build`):
@@ -119,7 +124,7 @@ Present every cycle concisely using this structure:
 - **1. Isolation, Merge, Git & Disk Hygiene:** <Pass | Watch | Fail> — <overlap, merge-tree, rebase drift, branch/worktree cleanup, free disk GB>
 - **2. Conformance & Evidence:** <Pass | Watch | Fail> — <manifest/plan counts, over-claim check>
 - **3. Anti-Fossilization:** <Pass | Watch | Fail> — <unverified debt, missing plan links>
-- **4. Complexity, Structure & Safety:** <Pass | Watch | Fail> — <safety scan, hotspots, shaving zone, duplication signals, dependency diffs>
+- **4. Complexity, Structure & Safety:** <Pass | Watch | Fail> — <safety scan, large-file ceiling/growth, duplication signals, dependency diffs>
 - **5. Maintenance (Dependabot & Issues):** <Pass | Watch | Fail> — <open bot PRs & actions, open issues>
 - **6. Doc & ADR Housekeeping:** <Pass | Watch | Fail> — <ADR statuses/index/collisions, broken links, stale release claims>
 - **7. CI Health & Badge Hygiene:** <Pass | Watch | Fail> — <latest base push, active/base/scheduled failures, recurring flakes, README badge warnings>

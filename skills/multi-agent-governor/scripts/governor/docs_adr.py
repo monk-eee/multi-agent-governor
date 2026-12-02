@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 import re
 
@@ -25,6 +26,37 @@ GH_BADGE_RE = re.compile(
     r"https://github\.com/[^/\s]+/[^/\s]+/actions/workflows/([^/\s?]+)/badge\.svg(\?[^\s)\"]*)?",
     re.IGNORECASE,
 )
+DEFAULT_VERSION_PIN_DOCS = (
+    "README.md", "docs/integrations.md", "docs/migrating-from-azurite.md",
+    "docs/releases.md", "docs/testcontainers.md",
+)
+VERSION_PIN_YAML = (".github/workflows/release-smoke.yml", ".github/actions/setup/action.yml")
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_PRE_ID = rf"(?:{_NUMBER}|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)"
+_SEMVER = (
+    rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-{_PRE_ID}(?:\.{_PRE_ID})*)?"
+    r"(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?"
+)
+VERSION_TAG_RE = re.compile(rf"v{_SEMVER}")
+_PIN = rf"""[`'"]?(?<![\w.+-])v?(?P<version>{_SEMVER})(?![\w+-]|\.[\w-])"""
+DOC_PIN_RE = re.compile(
+    r"(?:\bcurrently\b.*?|\bghcr\.io/[\w./-]+:|@(?=v)|\breleases/(?:tag|download)/(?=v)|"
+    r"(?<![\w-])version\s*:\s*)" + _PIN, re.IGNORECASE | re.ASCII,
+)
+YAML_PIN_RE = re.compile(r"(?:\bdefault\s*:\s*|\bfor example,?\s+)" + _PIN, re.IGNORECASE | re.ASCII)
+UNPUBLISHED_PIN_RE = re.compile(r"\bnot\s+a\s+published\s+" + _PIN, re.IGNORECASE | re.ASCII)
+HISTORY_RE = re.compile(r"upgrade|fixture|predates|historical|changelog|\bbaseline\b|--from-version", re.I)
+HISTORY_HEADING_RE = re.compile(r"\b(?:historical|fixtures?|changelog|baselines?|upgrade[- ]rehearsals?)\b", re.I)
+
+
+def _semver_sort_key(tag: str) -> tuple[int, int, int, tuple[tuple[int, int | str], ...]]:
+    if not VERSION_TAG_RE.fullmatch(tag):
+        return (-1, -1, -1, ())
+    core, sep, pre = tag[1:].partition("+")[0].partition("-")
+    major, minor, patch = map(int, core.split("."))
+    # Numeric prerelease identifiers precede text; a final release follows both.
+    suffix = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split(".")) if sep else ((2, ""),)
+    return major, minor, patch, suffix
 
 
 def find_adr_dir(repo: Path, config: dict[str, object]) -> Path | None:
@@ -182,11 +214,9 @@ def audit_docs_and_adrs(
                 report.cross_worktree_adr_collisions.append(f"{num:04d}: {', '.join(owners)}")
 
     tags_proc = run_git(repo, "tag", "-l", "v*")
-    release_tags = (
-        sorted(ln.strip() for ln in tags_proc.stdout.splitlines() if ln.strip())
-        if tags_proc.returncode == 0
-        else []
-    )
+    tags_proc.check_returncode()
+    release_tags = sorted(tags_proc.stdout.splitlines(), key=_semver_sort_key)
+    latest_tag = release_tags[-1] if release_tags else ""
 
     md_files: list[Path] = []
     for top_name in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md"):
@@ -213,7 +243,7 @@ def audit_docs_and_adrs(
                     report.broken_doc_links.append(f"{rel_md}:{lineno} -> {target}")
             if release_tags and STALE_UNRELEASED_CLAIM_RE.search(line):
                 report.stale_release_claims.append(
-                    f"{rel_md}:{lineno} (tags exist: {release_tags[-1]}): {line.strip()[:100]}"
+                    f"{rel_md}:{lineno} (tags exist: {latest_tag}): {line.strip()[:100]}"
                 )
 
     changelog = repo / "CHANGELOG.md"
@@ -225,6 +255,121 @@ def audit_docs_and_adrs(
                 f"CHANGELOG.md still marks released tag {release_tags[-1]} as Unreleased"
             )
 
+    _audit_release_pins(repo, config, release_tags, report)
+    _audit_agents_md_freshness(repo, compare_ref, config, release_tags, report)
+
     report.broken_doc_links = report.broken_doc_links[:25]
-    report.stale_release_claims = report.stale_release_claims[:25]
     return report
+
+
+def _doc_pin_lines(text: str) -> Iterator[tuple[int, str]]:
+    # Headings inside code are examples, not changes of section.
+    headings = {
+        n: (len(m[1]), m[2]) for n, line in strip_fenced_code_blocks(text)
+        if (m := re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line))
+    }
+    history_depth = 0
+    for n, line in enumerate(text.splitlines(), 1):
+        if n in headings:
+            depth, title = headings[n]
+            if not history_depth or depth <= history_depth:
+                history_depth = depth if HISTORY_HEADING_RE.search(title) else 0
+        if not history_depth:
+            yield n, line
+
+
+def _audit_release_pins(
+    repo: Path, config: dict[str, object], tags: list[str], report: DocsAdrReport
+) -> None:
+    if len(tags) < 2:
+        return
+    latest = tags[-1]
+    latest_key = _semver_sort_key(latest)
+    older = {t[1:] for t in tags if VERSION_TAG_RE.fullmatch(t) and _semver_sort_key(t) < latest_key}
+    if not older:
+        return
+
+    docs = config.get("version_pin_docs", list(DEFAULT_VERSION_PIN_DOCS))
+    if not isinstance(docs, list) or not all(isinstance(p, str) and p.strip() for p in docs):
+        raise ValueError("version_pin_docs must be a list of repository-relative file paths")
+    targets = {Path(p): DOC_PIN_RE for p in docs}
+    targets.update({Path(p): YAML_PIN_RE for p in VERSION_PIN_YAML})
+    root = repo.resolve()
+    for rel, pattern in targets.items():
+        path = root / rel
+        if rel.is_absolute() or not path.resolve().is_relative_to(root):
+            raise ValueError(f"release pin scan path must be inside the repository (version_pin_docs): {rel}")
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines = _doc_pin_lines(text) if pattern is DOC_PIN_RE else enumerate(text.splitlines(), 1)
+        for lineno, line in lines:
+            # A current pin and an unrelated historical note can share a Markdown paragraph.
+            sentences = [s for s in re.split(r"(?<=[.!?])\s+", line) if not HISTORY_RE.search(s)]
+            pins = {m["version"] for s in sentences for m in pattern.finditer(s)} & older
+            denied = pattern is DOC_PIN_RE and any(
+                m["version"] == latest[1:] for s in sentences for m in UNPUBLISHED_PIN_RE.finditer(s)
+            )
+            reasons = []
+            if pins:
+                reasons.append("pins " + ", ".join(sorted(f"v{v}" for v in pins)))
+            if denied:
+                reasons.append("describes the tagged release as unpublished")
+            if reasons:
+                report.stale_release_claims.append(
+                    f"{rel.as_posix()}:{lineno} (latest tag is {latest}; {'; '.join(reasons)}): {line.strip()[:100]}"
+                )
+
+
+def _audit_agents_md_freshness(
+    repo: Path,
+    compare_ref: str,
+    config: dict[str, object],
+    release_tags: list[str],
+    report: DocsAdrReport,
+) -> None:
+    """Audit AGENTS.md (or .github/copilot-instructions.md) for commit/release/governor drift."""
+    candidates = ("AGENTS.md", ".github/copilot-instructions.md")
+    pointers = (".github/governor.json", ".github/governor.md")
+    blobs = batch_read_git_files(repo, compare_ref, [*candidates, *pointers])
+    target_rel = next((c for c in candidates if c in blobs), None)
+    if target_rel is None:
+        return
+
+    max_stale = config.get("agents_md_max_stale_commits", 50)
+    if not isinstance(max_stale, int) or isinstance(max_stale, bool) or max_stale < 0:
+        raise ValueError("agents_md_max_stale_commits must be a non-negative integer")
+    report.agents_md_path = target_rel
+    last_proc = run_git(repo, "log", "-1", "--format=%H", compare_ref, "--", target_rel)
+    last_proc.check_returncode()
+    last_sha = last_proc.stdout.strip()
+    if not last_sha:
+        raise RuntimeError(f"could not find the last edit to {target_rel} at {compare_ref}")
+    count = run_git(repo, "rev-list", "--count", f"{last_sha}..{compare_ref}")
+    count.check_returncode()
+    stale = int(count.stdout.strip())
+    report.agents_md_commits_stale = stale
+    if stale >= max_stale:
+        report.agents_md_warnings.append(
+            f"{target_rel} has not been updated in {stale} commits (threshold: {max_stale}); "
+            "review it and route any changes through a refresh PR"
+        )
+    elif stale >= 10 and release_tags:
+        merged = run_git(repo, "tag", "--list", "--merged", compare_ref, "v*")
+        merged.check_returncode()
+        reachable = set(merged.stdout.splitlines())
+        latest_tag = next((t for t in reversed(release_tags) if t in reachable), None)
+        if latest_tag:
+            ancestor = run_git(repo, "merge-base", "--is-ancestor", f"refs/tags/{latest_tag}", last_sha)
+            if ancestor.returncode == 1:
+                report.agents_md_warnings.append(
+                    f"{target_rel} has not been updated since before {latest_tag} ({stale} commits since last edit)"
+                )
+            else:
+                ancestor.check_returncode()
+
+    pointer = next((p for p in pointers if p in blobs), None)
+    if pointer and "governor" not in blobs[target_rel].casefold():
+        report.agents_md_warnings.append(
+            f"{target_rel} does not reference {pointer} or multi-agent-governor"
+        )

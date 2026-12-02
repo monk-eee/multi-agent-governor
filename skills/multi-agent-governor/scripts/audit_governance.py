@@ -5,7 +5,7 @@
 """Read-only 7-gate governance audit for multi-agent git worktrees.
 
 Checks worktree isolation, dry-run merges, Git/disk hygiene, multi-language
-safety regressions, shaving-zone & Rule-of-Three duplication, Dependabot/issues,
+safety regressions, soft/hard large-file bands & Rule-of-Three duplication, Dependabot/issues,
 cross-workflow CI health + README badges, and doc/ADR housekeeping. Never
 modifies the target repository.
 """
@@ -42,9 +42,19 @@ from governor.safety_structure import (
     audit_disk_health,
     audit_structure,
     is_dep_file,
+    parse_large_file_exemptions,
     scan_diff_safety,
     scan_hotspots,
 )
+
+
+def _line_limit(name: str, override: int | None, configured: object) -> int:
+    value = configured if override is None else override
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
 
 
 def run_audit(
@@ -54,15 +64,26 @@ def run_audit(
     skip_forge: bool = False,
     ci_runs: int = 20,
     min_free_gb: float | None = None,
+    *,
+    soft_lines: int | None = None,
+    hard_lines: int | None = None,
+    large_file_growth_lines: int | None = None,
 ) -> AuditReport:
     config = load_repo_config(repo)
     effective_base = base or str(config.get("base", "main"))
     compare_ref, local_base_behind = resolve_compare_ref(repo, effective_base)
-    effective_hotspot = (
-        hotspot_lines
-        if hotspot_lines is not None
-        else int(config.get("hotspot_lines", 800))  # type: ignore[arg-type]
+    effective_soft = _line_limit(
+        "soft_lines", soft_lines if soft_lines is not None else hotspot_lines,
+        config.get("soft_lines", config.get("hotspot_lines", 1000)),
     )
+    effective_hard = _line_limit("hard_lines", hard_lines, config.get("hard_lines", max(2000, effective_soft)))
+    if effective_hard < effective_soft:
+        raise ValueError("hard_lines must be at least soft_lines")
+    effective_growth = _line_limit(
+        "large_file_growth_lines", large_file_growth_lines, config.get("large_file_growth_lines", 150)
+    )
+    large_file_exemptions = parse_large_file_exemptions(config)
+
     effective_min_free_gb = (
         min_free_gb
         if min_free_gb is not None
@@ -106,7 +127,15 @@ def run_audit(
                 merge_clean=merged,
                 merge_note=note,
                 safety_hits=scan_diff_safety(wt_path, compare_ref),
-                hotspots=scan_hotspots(wt_path, all_touched, effective_hotspot),
+                hotspots=scan_hotspots(
+                    wt_path,
+                    all_touched,
+                    effective_soft,
+                    hard_threshold=effective_hard,
+                    compare_ref=compare_ref,
+                    growth_threshold=effective_growth,
+                    exemptions=large_file_exemptions,
+                ),
                 dep_changes=dep_hits,
             )
         )
@@ -124,7 +153,14 @@ def run_audit(
         repo, report.git_hygiene.remote_host, effective_base, compare_ref, skip_forge, limit=ci_runs
     )
     report.docs_adr = audit_docs_and_adrs(repo, compare_ref, config, report.worktrees)
-    report.structure = audit_structure(repo, compare_ref, effective_hotspot, config)
+    report.structure = audit_structure(
+        repo,
+        compare_ref,
+        effective_soft,
+        config,
+        hard_threshold=effective_hard,
+        growth_threshold=effective_growth,
+    )
     report.conformance, report.adr_unverified_files = audit_conformance(repo)
     report.extra_checks = run_extra_checks(repo, config)
     report.tallies = run_tallies(repo, config)
@@ -136,10 +172,28 @@ def main() -> int:
     parser.add_argument("--repo", default=".", help="Path to git repository root")
     parser.add_argument("--base", default=None, help="Base branch (overrides .github/governor.json)")
     parser.add_argument(
+        "--soft-lines",
+        type=int,
+        default=None,
+        help="Soft watch-band floor for large source files (informational, default: 1000)",
+    )
+    parser.add_argument(
+        "--hard-lines",
+        type=int,
+        default=None,
+        help="Hard ceiling for oversized source files (default: 2000)",
+    )
+    parser.add_argument(
+        "--large-file-growth",
+        type=int,
+        default=None,
+        help="Net added lines on a >= soft-lines file that triggers a worktree growth alert (default: 150)",
+    )
+    parser.add_argument(
         "--hotspot-lines",
         type=int,
         default=None,
-        help="Line-count threshold for flagging changed source files (default: 800)",
+        help="Deprecated alias for --soft-lines",
     )
     parser.add_argument(
         "--min-free-gb",
@@ -165,6 +219,9 @@ def main() -> int:
     report = run_audit(
         repo,
         base=args.base,
+        soft_lines=args.soft_lines,
+        hard_lines=args.hard_lines,
+        large_file_growth_lines=args.large_file_growth,
         hotspot_lines=args.hotspot_lines,
         skip_forge=args.skip_forge,
         ci_runs=args.ci_runs,

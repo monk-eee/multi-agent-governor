@@ -18,10 +18,10 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.1.2, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.2.0, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.1.2-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.2.0-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -75,12 +75,24 @@ In the coordinator chat, ask which branches to review together or which to merge
 | 1. Worktrees | Files changed in more than one worktree, dry-run merge results against the base branch, branches to review for cleanup, and disk usage. |
 | 2. Conformance | Counts of operations by their recorded status, if the repository has conformance manifests. The counts don't independently verify those operations. |
 | 3. Assumptions in decision records | Architecture decision records (ADRs) containing phrases like "unverified" or "still a guess". ADRs aren't required to run the audit. |
-| 4. Code changes | Large files, repeated test helpers, dependency file changes, and patterns to review in new Rust, Python, JavaScript/TypeScript, C#, or Go code. |
+| 4. Code changes | Large files (informational soft watch band, hard ceiling, and net growth alerts on branches), repeated helpers, dependency file changes, and patterns to review in new Rust, Python, JavaScript/TypeScript, C#, or Go code. |
 | 5. Maintenance | Open Dependabot or Renovate pull requests and their check status, plus GitHub issues or Azure DevOps work items. |
-| 6. Documentation | Gaps or duplicates in ADR numbering, broken relative links, and release notes that still describe a tagged version as unreleased. |
+| 6. Documentation | ADR numbering and index problems, broken links, agent instructions that may need a refresh, and release examples that still point readers to an older version. |
 | 7. CI | Recent GitHub Actions or Azure Pipelines runs, jobs that fail repeatedly, and README badges that aren't scoped to push events. |
 
 You don't need a config file to get started. To change the base branch or thresholds, copy a [Python](examples/python.governor.json), [Rust](examples/rust.governor.json), [.NET](examples/dotnet.governor.json), or [TypeScript](examples/typescript.governor.json) example to `.github/governor.json`. For instructions specific to your project, add a `.github/governor.md` like [this example](examples/governor.md).
+
+### How Gate 4 handles large files
+
+At `soft_lines` (default `1000`), a non-test source file is listed for review. That alone isn't a reason to split it. A worktree raises an alert when a touched file reaches `hard_lines` (default `2000`) or a file in the watch band gains at least `large_file_growth_lines` net lines (default `150`). Use `large_file_exemptions` for generated files or tables that you expect to be large. `hotspot_lines` remains an alias for `soft_lines`; the ceiling cannot be lower than the soft limit. If you consume the JSON report, see the [key migration](CHANGELOG.md#020---2026-12-02).
+
+### What triggers a Gate 6 warning?
+
+The audit checks the committed `AGENTS.md` on the comparison branch, falling back to `.github/copilot-instructions.md`. It flags the file after 50 commits without an edit (`agents_md_max_stale_commits` overrides this). It can warn earlier, at 10 commits, if the file hasn't been refreshed since the latest release tag on that branch. It also flags a missing mention of `governor` when `.github/governor.json` or `.github/governor.md` is present there. Age is a reason to review the instructions, not proof they're wrong. The audit never rewrites them; a worker can propose a refresh in a PR.
+
+With two or more SemVer tags, Gate 6 checks `README.md`, `docs/integrations.md`, `docs/migrating-from-azurite.md`, `docs/releases.md`, and `docs/testcontainers.md` for stale pins. It includes fenced quickstarts but skips labeled historical examples, fixtures, and upgrade baselines.
+
+To replace that list, set `version_pin_docs` to repository-relative paths, for example `["README.md", "guides/install.md"]`. The audit also checks defaults and example versions in `.github/workflows/release-smoke.yml` and `.github/actions/setup/action.yml`. Each finding includes the file and line.
 
 ## Development
 

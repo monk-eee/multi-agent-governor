@@ -25,7 +25,7 @@ def print_text(report: AuditReport) -> None:
         if wt.dep_changes:
             print(f"  dep files touched: {', '.join(wt.dep_changes)}")
         if wt.hotspots:
-            print(f"  hotspots: {', '.join(wt.hotspots)}")
+            print(f"  large-file alerts: {', '.join(wt.hotspots)}")
         if wt.safety_hits:
             print(f"  SAFETY HITS ({len(wt.safety_hits)}):")
             for hit in wt.safety_hits[:10]:
@@ -141,11 +141,16 @@ def print_text(report: AuditReport) -> None:
     print(f"  broken relative Markdown links: {len(da.broken_doc_links)}")
     for item in da.broken_doc_links[:10]:
         print(f"    - {item}")
-    print(f"  stale post-release 'unreleased/no-tags' claims: {len(da.stale_release_claims)}")
-    for item in da.stale_release_claims[:10]:
+    print(f"  stale release claims and version pins: {len(da.stale_release_claims)}")
+    for item in da.stale_release_claims:
         print(f"    - {item}")
     for item in da.changelog_issues:
         print(f"  CHANGELOG issue: {item}")
+    if da.agents_md_commits_stale >= 0 or da.agents_md_warnings:
+        age = f"{da.agents_md_commits_stale} commits since last edit" if da.agents_md_commits_stale >= 0 else "n/a"
+        print(f"  {da.agents_md_path or 'AGENTS.md'} freshness: {age} (warnings={len(da.agents_md_warnings)})")
+        for item in da.agents_md_warnings:
+            print(f"    - {item}")
 
     st = report.structure
     print(f"\n=== Structural Health & Duplication (Gate 4, {gh.compare_ref}) ===")
@@ -153,15 +158,19 @@ def print_text(report: AuditReport) -> None:
         f"  codebase size: src={st.source_files} files ({st.source_lines:,} lines) | "
         f"tests={st.test_files} files ({st.test_lines:,} lines)"
     )
-    print(f"  src files >= {st.hotspot_threshold} lines: {len(st.over_threshold_files)}")
-    for item in st.over_threshold_files[:8]:
+    print(f"  src files >= {st.hard_threshold} lines (hard ceiling): {len(st.over_ceiling_files)}")
+    for item in st.over_ceiling_files[:8]:
         print(f"    - {item}")
     print(
-        f"  src files in shaving zone ({st.shaving_zone_floor}-{st.hotspot_threshold - 1} lines): "
-        f"{len(st.shaving_zone_files)}"
+        f"  src files in soft watch band ({st.soft_threshold}-{st.hard_threshold - 1} lines, informational): "
+        f"{len(st.watch_band_files)}"
     )
-    for item in st.shaving_zone_files[:8]:
+    for item in st.watch_band_files[:8]:
         print(f"    - {item}")
+    if st.exempted_large_files:
+        print(f"  exempted large src files: {len(st.exempted_large_files)}")
+        for item in st.exempted_large_files[:8]:
+            print(f"    - {item}")
     print(f"  Rule-of-Three duplication signals: {len(st.duplicate_signals)}")
     for item in st.duplicate_signals[:10]:
         print(f"    - {item}")
