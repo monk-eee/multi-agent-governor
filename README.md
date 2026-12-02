@@ -1,5 +1,9 @@
 # Multi-Agent Governor
 
+<p align="center">
+  <img src="assets/logo.jpg" width="600" alt="Multi-Agent Governor: a smiling robot inside a gear, with the tagline 7-Gate Copilot">
+</p>
+
 [![CI](https://github.com/monk-eee/multi-agent-governor/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/multi-agent-governor/actions/workflows/ci.yml)
 [![Release build](https://github.com/monk-eee/multi-agent-governor/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/multi-agent-governor/actions/workflows/release.yml)
 [![Release version](https://img.shields.io/github/v/release/monk-eee/multi-agent-governor)](https://github.com/monk-eee/multi-agent-governor/releases)

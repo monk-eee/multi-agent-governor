@@ -34,7 +34,7 @@ packages = [
     { include = "LICENSE", to = "multi_agent_governor" },
 ]
 include = [
-    "install.py", "examples", "tests", "scripts/verify_dist.py", "docs",
+    "install.py", "examples", "tests", "scripts/verify_dist.py", "docs", "assets/logo.jpg",
     "AGENTS.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md",
     "DEVELOPER.md", "ONBOARDING.md", "SECURITY.md",
     "poetry.toml", "poetry.lock", "uv.lock", ".pre-commit-config.yaml", ".github",
