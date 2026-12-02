@@ -1,0 +1,27 @@
+{
+  "base": "main",
+  "hotspot_lines": 700,
+  "min_free_gb": 25,
+  "adr_dir": "docs/adr",
+  "duplication_probes": [
+    {
+      "name": "duplicated WebApplicationFactory setup",
+      "pattern": "class\\s+\\w+Factory\\s*:\\s*WebApplicationFactory",
+      "scope": "tests",
+      "min_files": 3
+    },
+    {
+      "name": "duplicated ProblemDetails helper",
+      "pattern": "ProblemDetails\\s+Create\\w*Error\\s*\\(",
+      "scope": "src",
+      "min_files": 3
+    }
+  ],
+  "extra_checks": [
+    {
+      "name": "central-package-props",
+      "when_exists": "scripts/check-packages.py",
+      "command": ["python", "scripts/check-packages.py"]
+    }
+  ]
+}

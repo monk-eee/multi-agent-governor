@@ -1,0 +1,181 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Read-only 7-gate governance audit for multi-agent git worktrees.
+
+Checks worktree isolation, dry-run merges, Git/disk hygiene, multi-language
+safety regressions, shaving-zone & Rule-of-Three duplication, Dependabot/issues,
+cross-workflow CI health + README badges, and doc/ADR housekeeping. Never
+modifies the target repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import asdict
+import json
+from pathlib import Path
+import sys
+
+# Ensure sibling `governor` package resolves whether invoked via `uv run`, `python`, or symlink.
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from governor.docs_adr import audit_docs_and_adrs
+from governor.extensions import audit_conformance, load_repo_config, run_extra_checks, run_tallies
+from governor.forge import audit_ci_health, audit_maintenance
+from governor.git_ops import (
+    audit_git_hygiene,
+    branch_changed_files,
+    dirty_files,
+    divergence,
+    dry_run_merge,
+    list_worktrees,
+    resolve_compare_ref,
+)
+from governor.models import AuditReport, WorktreeReport
+from governor.render import print_text
+from governor.safety_structure import (
+    audit_disk_health,
+    audit_structure,
+    is_dep_file,
+    scan_diff_safety,
+    scan_hotspots,
+)
+
+
+def run_audit(
+    repo: Path,
+    base: str | None = None,
+    hotspot_lines: int | None = None,
+    skip_forge: bool = False,
+    ci_runs: int = 20,
+    min_free_gb: float | None = None,
+) -> AuditReport:
+    config = load_repo_config(repo)
+    effective_base = base or str(config.get("base", "main"))
+    compare_ref, local_base_behind = resolve_compare_ref(repo, effective_base)
+    effective_hotspot = (
+        hotspot_lines
+        if hotspot_lines is not None
+        else int(config.get("hotspot_lines", 800))  # type: ignore[arg-type]
+    )
+    effective_min_free_gb = (
+        min_free_gb
+        if min_free_gb is not None
+        else float(config.get("min_free_gb", 25.0))  # type: ignore[arg-type]
+    )
+
+    report = AuditReport(repo=str(repo), base=effective_base, config_loaded=bool(config))
+    dirty_owners: dict[str, list[str]] = defaultdict(list)
+    branch_owners: dict[str, list[str]] = defaultdict(list)
+    any_owners: dict[str, list[str]] = defaultdict(list)
+    raw_worktrees = list_worktrees(repo)
+    live_wt_paths: list[Path] = []
+
+    for wt_path, branch, head, prunable in raw_worktrees:
+        if prunable or not wt_path.exists():
+            continue
+        live_wt_paths.append(wt_path)
+        behind, ahead = divergence(wt_path, compare_ref)
+        d_files = dirty_files(wt_path)
+        b_files = branch_changed_files(wt_path, compare_ref)
+        merged, note = dry_run_merge(repo, compare_ref, branch)
+        all_touched = sorted(set(d_files) | set(b_files))
+        dep_hits = [f for f in all_touched if is_dep_file(f)]
+
+        for rel in d_files:
+            dirty_owners[rel].append(branch)
+        for rel in b_files:
+            branch_owners[rel].append(branch)
+        for rel in all_touched:
+            any_owners[rel].append(branch)
+
+        report.worktrees.append(
+            WorktreeReport(
+                path=str(wt_path),
+                branch=branch,
+                head=head,
+                behind_base=behind,
+                ahead_base=ahead,
+                dirty_files=d_files,
+                branch_files=b_files,
+                merge_clean=merged,
+                merge_note=note,
+                safety_hits=scan_diff_safety(wt_path, compare_ref),
+                hotspots=scan_hotspots(wt_path, all_touched, effective_hotspot),
+                dep_changes=dep_hits,
+            )
+        )
+
+    report.overlapping_dirty_files = {k: v for k, v in sorted(dirty_owners.items()) if len(v) > 1}
+    report.overlapping_branch_files = {k: v for k, v in sorted(branch_owners.items()) if len(v) > 1}
+    report.overlapping_any_files = {k: v for k, v in sorted(any_owners.items()) if len(set(v)) > 1}
+
+    report.git_hygiene = audit_git_hygiene(
+        repo, effective_base, compare_ref, local_base_behind, raw_worktrees, report.worktrees
+    )
+    report.disk_health = audit_disk_health(repo, live_wt_paths, min_free_gb=effective_min_free_gb)
+    report.maintenance = audit_maintenance(repo, report.git_hygiene.remote_host, compare_ref, skip_forge)
+    report.ci_health = audit_ci_health(
+        repo, report.git_hygiene.remote_host, effective_base, compare_ref, skip_forge, limit=ci_runs
+    )
+    report.docs_adr = audit_docs_and_adrs(repo, compare_ref, config, report.worktrees)
+    report.structure = audit_structure(repo, compare_ref, effective_hotspot, config)
+    report.conformance, report.adr_unverified_files = audit_conformance(repo)
+    report.extra_checks = run_extra_checks(repo, config)
+    report.tallies = run_tallies(repo, config)
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default=".", help="Path to git repository root")
+    parser.add_argument("--base", default=None, help="Base branch (overrides .github/governor.json)")
+    parser.add_argument(
+        "--hotspot-lines",
+        type=int,
+        default=None,
+        help="Line-count threshold for flagging changed source files (default: 800)",
+    )
+    parser.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=None,
+        help="Warn if free disk space on the repo drive drops below this GB threshold (default: 25)",
+    )
+    parser.add_argument(
+        "--skip-forge",
+        action="store_true",
+        help="Skip remote forge (GitHub/ADO) Dependabot PR, open-issue, and CI run lookup",
+    )
+    parser.add_argument(
+        "--ci-runs",
+        type=int,
+        default=20,
+        help="Number of recent workflow runs across all workflows to inspect (default: 20)",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    args = parser.parse_args()
+
+    repo = Path(args.repo).resolve()
+    report = run_audit(
+        repo,
+        base=args.base,
+        hotspot_lines=args.hotspot_lines,
+        skip_forge=args.skip_forge,
+        ci_runs=args.ci_runs,
+        min_free_gb=args.min_free_gb,
+    )
+    if args.json:
+        print(json.dumps(asdict(report), indent=2))
+    else:
+        print_text(report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,20 @@
+{
+  "base": "main",
+  "hotspot_lines": 600,
+  "min_free_gb": 25,
+  "adr_dir": "docs/adr",
+  "duplication_probes": [
+    {
+      "name": "duplicated fetch wrapper",
+      "pattern": "async\\s+function\\s+fetch(?:Json|Api)\\w*\\s*\\(",
+      "scope": "src",
+      "min_files": 3
+    },
+    {
+      "name": "duplicated test server factory",
+      "pattern": "function\\s+createTest(?:Server|App)\\s*\\(",
+      "scope": "tests",
+      "min_files": 3
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["poetry-core==2.4.0"]
+build-backend = "poetry.core.masonry.api"
+
+[project]
+name = "multi-agent-governor"
+version = "0.1.0"
+description = "A seven-gate Copilot coordinator skill, custom agent, and Git worktree auditor"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Multi-Agent Governor contributors" }]
+dependencies = []
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.urls]
+Repository = "https://github.com/monk-eee/multi-agent-governor"
+Issues = "https://github.com/monk-eee/multi-agent-governor/issues"
+Releases = "https://github.com/monk-eee/multi-agent-governor/releases"
+
+[project.scripts]
+multi-agent-governor-install = "multi_agent_governor.installer:main"
+
+[tool.poetry]
+packages = [
+    { include = "multi_agent_governor" },
+    { include = "skills/multi-agent-governor", to = "multi_agent_governor" },
+    { include = "agents/multi-agent-governor.agent.md", to = "multi_agent_governor" },
+    { include = "LICENSE", to = "multi_agent_governor" },
+]
+include = [
+    "install.py", "examples", "tests", "scripts/verify_dist.py", "docs",
+    "AGENTS.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md",
+    "DEVELOPER.md", "ONBOARDING.md", "SECURITY.md",
+    "poetry.toml", "poetry.lock", "uv.lock", ".pre-commit-config.yaml", ".github",
+]
+exclude = ["**/__pycache__/**", "**/*.pyc"]

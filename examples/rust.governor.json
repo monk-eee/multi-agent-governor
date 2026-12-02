@@ -1,0 +1,35 @@
+{
+  "base": "main",
+  "hotspot_lines": 800,
+  "min_free_gb": 25,
+  "adr_dir": "docs/adr.d",
+  "duplication_probes": [
+    {
+      "name": "duplicated test server harness",
+      "pattern": "async\\s+fn\\s+start\\s*\\(",
+      "scope": "tests",
+      "min_files": 3
+    },
+    {
+      "name": "duplicated HTTP error response builder",
+      "pattern": "fn\\s+(?:xml|json)_error_response\\s*\\(",
+      "scope": "src",
+      "min_files": 3
+    }
+  ],
+  "extra_checks": [
+    {
+      "name": "docs-audit",
+      "when_exists": "scripts/audit-docs.py",
+      "command": ["python", "scripts/audit-docs.py"]
+    }
+  ],
+  "tallies": [
+    {
+      "name": "known-discrepancies",
+      "path": "docs/compatibility/discrepancies.json",
+      "items_key": "entries",
+      "category_key": "category"
+    }
+  ]
+}

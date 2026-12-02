@@ -1,0 +1,298 @@
+"""Unit and integration tests for the 7-gate Multi-Agent Governor."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "multi-agent-governor" / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(REPO_ROOT))
+
+import audit_governance  # noqa: E402
+from governor.docs_adr import audit_readme_badges  # noqa: E402
+from governor.forge import audit_ci_health, audit_maintenance, classify_dependency_pr  # noqa: E402
+from governor.git_ops import detect_remote_host, parse_ado_repo, parse_github_repo  # noqa: E402
+from governor.safety_structure import audit_disk_health, scan_diff_safety  # noqa: E402
+import install as installer  # noqa: E402
+from scripts.verify_dist import verify  # noqa: E402
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_repo(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test User")
+    (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "initial")
+    return root
+
+
+class MultiAgentGovernorTests(unittest.TestCase):
+    def test_gate1_worktree_overlap_and_clean_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = _init_repo(base / "repo")
+            (repo / "src").mkdir()
+            (repo / "src" / "a.rs").write_text("pub fn a() -> i32 { 1 }\n", encoding="utf-8")
+            (repo / "src" / "b.rs").write_text("pub fn b() -> i32 { 2 }\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "add src")
+
+            wt1 = base / "wt1"
+            wt2 = base / "wt2"
+            _git(repo, "worktree", "add", "-b", "feat/one", str(wt1))
+            _git(repo, "worktree", "add", "-b", "feat/two", str(wt2))
+
+            (wt1 / "src" / "a.rs").write_text("pub fn a() -> i32 { 10 }\n", encoding="utf-8")
+            _git(wt1, "add", ".")
+            _git(wt1, "commit", "-m", "change a")
+
+            (wt2 / "src" / "a.rs").write_text("pub fn a() -> i32 { 20 }\n", encoding="utf-8")
+            (wt2 / "src" / "b.rs").write_text("pub fn b() -> i32 { 20 }\n", encoding="utf-8")
+
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            self.assertIn("src/a.rs", report.overlapping_any_files)
+            self.assertEqual(sorted(report.overlapping_any_files["src/a.rs"]), ["feat/one", "feat/two"])
+            wt1_rep = next(w for w in report.worktrees if w.branch == "feat/one")
+            self.assertTrue(wt1_rep.merge_clean)
+
+    def test_gate4_multilang_safety_scans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / "src").mkdir()
+            (repo / "tests").mkdir()
+            _git(repo, "checkout", "-b", "feat/safety")
+
+            (repo / "src" / "rust.rs").write_text("pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n", encoding="utf-8")
+            (repo / "src" / "py.py").write_text("def f():\n    try:\n        return 1\n    except:\n        return 0\n", encoding="utf-8")
+            (repo / "src" / "ts.ts").write_text("// @ts-ignore\nexport const x = (1 as any);\n", encoding="utf-8")
+            (repo / "src" / "cs.cs").write_text("public class C { int F(Task<int> t) => t.Result; }\n", encoding="utf-8")
+            (repo / "src" / "go.go").write_text("package p\nfunc F() { panic(\"boom\") }\n", encoding="utf-8")
+            # Tests should be excluded from safety hits.
+            (repo / "tests" / "ok_test.rs").write_text("fn t() { Some(1).unwrap(); }\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "add samples")
+
+            hits = scan_diff_safety(repo, "main")
+            joined = "\n".join(hits)
+            self.assertIn("src/rust.rs:", joined)
+            self.assertIn("src/py.py:", joined)
+            self.assertIn("src/ts.ts: // @ts-ignore", joined)
+            self.assertIn("src/ts.ts: export const x = (1 as any);", joined)
+            self.assertIn("src/cs.cs:", joined)
+            self.assertIn("src/go.go:", joined)
+            self.assertNotIn("ok_test.rs", joined)
+
+    def test_gate4_shaving_zone_and_rule_of_three_duplication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / "src").mkdir()
+            (repo / "tests").mkdir()
+            (repo / ".github").mkdir()
+            # 1 file in shaving zone (75 lines for threshold=80 => floor=72)
+            (repo / "src" / "shaved.rs").write_text("// line\n" * 75, encoding="utf-8")
+            # 4 test files sharing exact helper signature (triggers >=4 tests rule + >=3 custom probe)
+            for idx in range(4):
+                (repo / "tests" / f"suite_{idx}.rs").write_text(
+                    "async fn start_harness() -> i32 {\n    42\n}\n", encoding="utf-8"
+                )
+            (repo / ".github" / "governor.json").write_text(
+                json.dumps(
+                    {
+                        "hotspot_lines": 80,
+                        "duplication_probes": [
+                            {
+                                "name": "harness probe",
+                                "pattern": r"async\s+fn\s+start_harness\s*\(",
+                                "scope": "tests",
+                                "min_files": 3,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "structure test")
+
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            self.assertEqual(report.structure.shaving_zone_floor, 72)
+            self.assertEqual(len(report.structure.shaving_zone_files), 1)
+            self.assertTrue(any("src/shaved.rs (75 lines)" in s for s in report.structure.shaving_zone_files))
+            self.assertTrue(any("harness probe" in s for s in report.structure.duplicate_signals))
+            self.assertTrue(any("`start_harness()`" in s for s in report.structure.duplicate_signals))
+
+    def test_gate6_adrs_links_and_readme_badges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / "docs" / "adr.d").mkdir(parents=True)
+            (repo / "docs" / "adr.d" / "README.md").write_text(
+                "# ADRs\n- [0001](0001-first.md)\n- [missing](0099-missing.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "adr.d" / "0001-first.md").write_text(
+                "# ADR-0001\nStatus: Accepted\n", encoding="utf-8"
+            )
+            (repo / "docs" / "adr.d" / "0003-gap.md").write_text(
+                "# ADR-0003\nStatus: Proposed\nSee [broken](./nope.md).\n", encoding="utf-8"
+            )
+            (repo / "README.md").write_text(
+                "[![CI](https://github.com/org/repo/actions/workflows/ci.yml/badge.svg)](x)\n"
+                "[![Release](https://github.com/org/repo/actions/workflows/release.yml/badge.svg?event=push)](y)\n"
+                "No v* release tags have been published yet.\n",
+                encoding="utf-8",
+            )
+            (repo / "CHANGELOG.md").write_text("## [0.1.0] - Unreleased\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "docs")
+            _git(repo, "tag", "v0.1.0")
+
+            report = audit_governance.run_audit(repo, base="main", skip_forge=True)
+            da = report.docs_adr
+            self.assertEqual(da.missing_adr_numbers, [2])
+            self.assertEqual(len(da.stale_proposed_adrs), 1)
+            self.assertEqual(len(da.unindexed_adrs), 1)
+            self.assertEqual(len(da.broken_adr_index_links), 1)
+            self.assertEqual(len(da.broken_doc_links), 2)
+            self.assertEqual(len(da.stale_release_claims), 1)
+            self.assertEqual(len(da.changelog_issues), 1)
+
+            badges = audit_readme_badges(repo, "main", "main")
+            self.assertEqual(len(badges), 1)
+            self.assertIn("ci.yml", badges[0])
+            self.assertEqual(report.ci_health.readme_badge_warnings, badges)
+
+    def test_gate5_and_gate7_github_and_ado_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.95.0"\n', encoding="utf-8")
+            self.assertEqual(
+                classify_dependency_pr(repo, "green", "CLEAN", "MERGEABLE", ["Dockerfile"]),
+                "LOCKSTEP_CHECK(Dockerfile vs rust-toolchain.toml)",
+            )
+            self.assertEqual(
+                classify_dependency_pr(repo, "green", "CLEAN", "MERGEABLE", ["Cargo.lock"]),
+                "READY_TO_MERGE",
+            )
+
+            _git(repo, "remote", "add", "origin", "https://dev.azure.com/myorg/MyProj/_git/MyRepo")
+            self.assertEqual(detect_remote_host(repo), "azure-devops")
+            self.assertEqual(
+                parse_ado_repo(repo),
+                ("https://dev.azure.com/myorg", "MyProj", "MyRepo"),
+            )
+
+            _git(repo, "remote", "set-url", "origin", "https://github.com/octo/demo.git")
+            self.assertEqual(detect_remote_host(repo), "github")
+            self.assertEqual(parse_github_repo(repo), "octo/demo")
+
+            mock_runs = json.dumps(
+                [
+                    {
+                        "databaseId": 102,
+                        "workflowName": "CI",
+                        "event": "push",
+                        "headBranch": "main",
+                        "headSha": "aaaa111",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "createdAt": "2026-04-01T12:00:00Z",
+                    },
+                    {
+                        "databaseId": 101,
+                        "workflowName": "Nightly",
+                        "event": "schedule",
+                        "headBranch": "main",
+                        "headSha": "bbbb222",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "createdAt": "2026-04-01T02:00:00Z",
+                    },
+                ]
+            )
+            mock_jobs = json.dumps(
+                {
+                    "jobs": [
+                        {
+                            "name": "fuzz",
+                            "conclusion": "failure",
+                            "steps": [{"name": "Run corpus", "conclusion": "failure"}],
+                        }
+                    ]
+                }
+            )
+
+            real_run = subprocess.run
+
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd and cmd[0] == "git":
+                    return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+                if cmd[:3] == ["gh", "run", "list"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=mock_runs, stderr="")
+                if cmd[:3] == ["gh", "run", "view"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=mock_jobs, stderr="")
+                if cmd[:3] == ["gh", "pr", "list"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            with patch("governor.forge.subprocess.run", side_effect=fake_run):
+                ci = audit_ci_health(repo, "github", "main", "main", skip_forge=False, limit=10)
+                self.assertTrue(ci.base_branch_latest_status.startswith("success"))
+                self.assertEqual(len(ci.failed_runs), 1)
+                self.assertTrue(ci.failed_runs[0].is_base_or_scheduled)
+                self.assertEqual(ci.recurring_failed_jobs, {"fuzz": 1})
+                maint = audit_maintenance(repo, "github", "main", skip_forge=False)
+                self.assertEqual(maint.source, "github:octo/demo")
+
+    def test_disk_health_and_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dh = audit_disk_health(base, [base], min_free_gb=999_999.0)
+            self.assertTrue(dh.low_space)
+            self.assertGreater(dh.free_gb, 0.0)
+
+            target = base / "copilot-home"
+            self.assertEqual(installer.install(target, use_symlink=False), 0)
+            self.assertTrue((target / "agents" / "multi-agent-governor.agent.md").is_file())
+            self.assertTrue(
+                (target / "skills" / "multi-agent-governor" / "scripts" / "audit_governance.py").is_file()
+            )
+            notice = target / "licenses" / "multi-agent-governor-LICENSE"
+            self.assertEqual(notice.read_bytes(), (REPO_ROOT / "LICENSE").read_bytes())
+            other_notice = notice.with_name("another-project-LICENSE")
+            other_notice.write_text("keep me", encoding="utf-8")
+            self.assertEqual(installer.uninstall(target), 0)
+            self.assertFalse((target / "agents" / "multi-agent-governor.agent.md").exists())
+            self.assertFalse(notice.exists())
+            self.assertTrue(other_notice.exists())
+
+    def test_release_ref_must_match_package_version(self) -> None:
+        with tempfile.TemporaryDirectory() as dist:
+            with self.assertRaisesRegex(ValueError, "does not match package version v1.2.3"):
+                verify(Path(dist), "1.2.3", "v1.2.4")
+
+
+if __name__ == "__main__":
+    unittest.main()

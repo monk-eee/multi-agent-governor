@@ -1,0 +1,133 @@
+---
+name: multi-agent-governor
+description: Read-only multi-agent coordinator, conformance auditor, Git/worktree/disk hygiene governor, Dependabot/open-issues maintenance manager, doc/ADR housekeeping auditor, and CI-health/flake governor for parallel coding sessions across GitHub and Azure DevOps repositories. Use when running multiple AI agents in parallel worktrees, reviewing active branches for merge conflicts or safety regressions, auditing structural bloat or duplication, verifying conformance evidence, keeping workers continuously utilized, cleaning up merged branches/worktrees, auditing docs/ADRs/README badges, triaging Dependabot PRs and open issues, checking CI workflow health, or on follow-up prompts like "next cycle", "audit the agents", "check worktree overlap", "governor check", "check CI health", "clean up branches", "audit docs and ADRs", or "triage dependabot".
+---
+
+# Multi-Agent Governor
+
+Act as a **strictly read-only** coordinator, conformance auditor, Git/disk hygiene governor, Dependabot/issue maintenance manager, doc/ADR housekeeping auditor, CI-health/flake governor, and quality governor alongside active worker agents. Never edit files, switch branches, commit, or run builds inside a worktree owned by another active agent.
+
+## Core + Per-Repo Extensibility
+
+Keep this skill's **core** stable and project-agnostic (the 7 gates + steering discipline). Extend it per repository without editing the core by adding optional project files:
+
+- **`.github/governor.json`** (machine-checked by `audit_governance.py`):
+  - Overrides `base` branch, `hotspot_lines` threshold, `min_free_gb` disk threshold, and optional `adr_dir`.
+  - Declares `extra_checks` (read-only project scripts such as conformance/recording audits).
+  - Declares `tallies` (project-specific running ledgers) counted automatically every cycle.
+  - Declares `duplication_probes` (Rule-of-Three repo-specific regex probes for repeated helpers across files).
+- **`.github/governor.md`** (optional qualitative rules):
+  - Project-specific review invariants, domain boundaries, or merge-order constraints read by the governor on Cycle #1.
+
+## Cycle Workflow
+
+Run these steps on every cycle (initial check and each `"next cycle"` follow-up):
+
+1. **Discover active sessions, repo extensions, and worktrees**
+   - Call `list_sessions` for the target workspace and `get_session_context(detail="digest", transcriptLimit=2)` on each active peer session.
+   - If `<repo-root>/.github/governor.md` exists, read it once to load repo-specific review rules.
+   - Run the deterministic governance script (read-only) from the skill folder using `uv run` (macOS/Linux) or the active virtualenv's Python (`python` / `python3`):
+     ```bash
+     uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main
+     ```
+     Fallback when `uv` is unavailable:
+     ```bash
+     python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main
+     ```
+     Use `--skip-forge` when running offline. The script automatically loads `<repo-root>/.github/governor.json` when present and runs its declared `extra_checks`, `tallies`, and `duplication_probes`.
+
+2. **Gate 1 — Worktree Isolation, Merge, Git & Disk Hygiene**
+   - Verify zero overlapping dirty/committed file paths across active worktrees.
+   - Inspect `git merge-tree --write-tree <compare_ref> <branch>` results for every non-base branch.
+   - Check cross-branch contract renames or shared-file edits (manifests, schemas, shared core modules, scripts) that could break after rebase.
+   - Recommend an explicit merge order (branches closest to `<base>` and most isolated merge first).
+   - **Git hygiene (GitHub & Azure DevOps):**
+     - Check whether local `<base>` is behind `origin/<base>`.
+     - Verify every unmerged local/remote branch either has an active PR/worktree or is flagged for PR creation or retirement.
+     - After any PR merges (GitHub or ADO), instruct the owning worker — or run post-merge cleanup on the main checkout once no worker owns that branch — to:
+       1. Fast-forward `<base>` (`git fetch origin --prune` and `git pull --ff-only origin <base>`).
+       2. Delete merged remote branches (`git push origin --delete <branch>` if auto-delete was not enabled).
+       3. Remove merged ephemeral worktrees (`git worktree remove <path>` + `git worktree prune`) once their session is done or archived.
+       4. Delete merged local branches (`git branch -d <branch>`).
+     - Never delete an unmerged branch without confirming whether it should be PR'd or intentionally retired.
+   - **Disk-space guardrail:** Check `disk_health.free_gb` against `min_free_gb` (default `25 GB`) and per-worktree build caches (`target/`, `node_modules/`, `bin/`, `obj/`). If free space is low, recommend moving build caches (e.g., `CARGO_TARGET_DIR`) to a secondary drive or pruning stale worktree build dirs before workers hit ENOSPC.
+
+3. **Gate 2 — Conformance & Evidence Honesty**
+   - When the repo has conformance manifests (e.g., `specs/conformance/*.json`) or verification/recording plans, run the repo's read-only audit script and inspect manifest diffs.
+   - Reject parity over-claiming: verify no operation is marked `exact` / verified without recorded evidence, and confirm code operation registries match manifests.
+
+4. **Gate 3 — Anti-Fossilization**
+   - Flag every new `known-difference`, temporary workaround, or ADR "unverified / not documented" assumption that lacks a concrete tracking row in the verification/recording plan.
+   - Report the current verification debt ratio (`verified / total` and `known-difference` count) so unverified surface area cannot grow silently across cycles.
+
+5. **Gate 4 — Anti-Complexity-Creep, Structural Bloat & Safety**
+   - Review the script's multi-language safety scan on added lines (outside tests):
+     - **Rust:** zero `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or undocumented `unsafe` / `#[allow(...)]` on request paths.
+     - **Python:** zero global `pip install` instructions, zero bare `except:`; scripts must follow `uv`/virtualenv (PEP 723 or project `pyproject.toml`) and pre-commit standards.
+     - **JS/TS:** flag new `@ts-ignore`, `@ts-nocheck`, or unguarded `as any` casts in core paths.
+     - **C#/.NET:** flag `.Result`, `.GetAwaiter().GetResult()`, empty `catch {}`, or `#pragma warning disable`.
+     - **Go:** flag `panic(...)` in library/request paths or `_ = err`.
+   - Inspect flagged file-size hotspots (`>= hotspot_lines`, default `800`) and any new dependency additions in manifests.
+   - **Structural bloat & duplication check:** Review the script's `StructureReport`:
+     - Track `src` and `tests` file/line growth and flag **shaving-zone** files (`720–799` lines) where agents split files horizontally to dodge the `800`-line limit instead of extracting shared abstractions.
+     - Review **Rule-of-Three duplication signals** (exact helper signatures duplicated across `>= 3` files + repo-configured `duplication_probes`).
+     - **Consolidation cadence:** Every ~10–15 feature PRs (or when shaving-zone files `>= 5` or `duplicate_signals >= 3`), schedule a dedicated **Net-Negative-LOC Consolidation Pass** on an available worker (consolidating shared test harnesses, persistence/protocol helpers, and eliminating boilerplate with zero behavior change).
+
+6. **Gate 5 — Maintenance Leg (Dependabot / Dependency PRs & Open Issues)**
+   - Inspect open bot dependency PRs (`dependabot[bot]`, `renovate[bot]` on GitHub via `gh`, or active bot PRs on Azure DevOps via `az repos pr list` / ADO MCP):
+     - **Diff-verify before merge:** inspect the PR diff (`gh pr diff` / `ado-repo_pull_request`) and verify all checks are green, `mergeStateStatus == CLEAN`, and no lockstep version pin is violated (e.g., `Dockerfile` toolchain image vs `rust-toolchain.toml`, `.python-version`, or `global.json`).
+     - **Green + safe + user-authorized:** merge cleanly (squash/rebase per repo convention) and include in the cycle summary.
+     - **Failing CI, merge conflict, or lockstep mismatch:** do NOT blindly merge or ignore — assign it to an available worker on a zero-overlap track (or close with explanation if superseded) and track it to green.
+   - Inspect open issues (`gh issue list --state open`, or ADO Bugs/Work Items via `ado-wit_query`):
+     - Flag issues already fixed by recent commits (`referenced_in_recent_git`) so they can be closed with verification evidence.
+     - Triage unowned/new issues into the worker backlog (quick bugfixes or new ADR proposals) so issues never rot while feature work ships.
+
+7. **Gate 6 — Doc & ADR Housekeeping**
+   - Review the script's `DocsAdrReport` every cycle:
+     - **ADR lifecycle drift:** flag merged ADRs still marked `Proposed` or `Draft` once implemented (or superseded without a `Superseded by` link), and route an atomic doc update to a worker.
+     - **ADR numbering & index integrity:** catch gaps, duplicate numbers, cross-worktree ADR number collisions *before* merge, unindexed ADRs missing from `docs/adr.d/README.md`, and broken index links.
+     - **Cross-doc & link integrity:** catch broken relative Markdown links across `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `AGENTS.md`, and `docs/**/*.md`.
+     - **Stale release/feature claims:** catch outdated claims (e.g., "no releases published yet" after `v*` tags exist, or `CHANGELOG.md` marking a released tag as `Unreleased`) and route updates before/after releases.
+
+8. **Gate 7 — CI Health, Flake Triage & README Badge Hygiene**
+   - Review the script's `CiHealthReport` across **all workflows** (GitHub Actions via `gh run list`, Azure Pipelines via `az pipelines runs list` / `ado-pipelines_build`):
+     - **Base-branch push / release / scheduled failures:** always **Fail** until triaged. Inspect failed job logs, classify **deterministic regression vs. infrastructure/transient flake**, and either rerun transient flakes or dispatch a worker with the exact root-cause log excerpt to fix deterministic failures.
+     - **Active PR failures:** verify the owning worker is fixing the exact failed job; surface stuck/timed-out runs early.
+     - **Superseded flakes:** even when a later run turned green, flag recurring failed jobs (`>= 2` failures in the window) as a **Watch** flake item and route a hardening PR before it blocks merges or releases.
+     - **README workflow badge hygiene:** inspect `readme_badge_warnings` — GitHub Actions badges (`actions/workflows/<file>/badge.svg`) without `event=push` (or `?branch=<base>&event=push`) evaluate failed PR/dispatch runs and render red even when `main` and every tag release are green. Flag and fix immediately.
+     - **Never claim "all green" from PR checks alone** without confirming `base_branch_latest_status` and scheduled/release workflows are clean.
+
+9. **Continuous Utilization & Steering**
+   - **Never leave a worker parked:** if a worker finishes, hits a blocked/deferred scope, or waits on another branch, immediately pivot it onto the next zero-overlap track (or proactively propose new ADRs / consolidation / maintenance / backlog work to the user).
+   - Require explicit user authorization before sending messages to peer agents (`send_message`) unless the user has granted standing cycle-dispatch authority for this session.
+   - Prefer `delivery: "queue"` over `delivery: "steer"`. Reserve `steer` for imminent file collisions, destructive mistakes, or hard contract violations.
+   - Always inspect `messagesSentByMe` from `get_session_context` before queueing; use `operation: "replace"` or `"cancel"` if a prior pending message is stale or superseded.
+   - Never interrupt a worker agent that is cleanly on track.
+
+## Output Format
+
+Present every cycle concisely using this structure:
+
+```markdown
+### Audit & Coordination Cycle #N
+
+#### 1. Agent Status & Isolation: <Green | Yellow | Red>
+| Agent | Status | Branch / Worktree | Latest progress |
+| --- | --- | --- | --- |
+
+#### 2. Seven-Gate Scorecard
+- **1. Isolation, Merge, Git & Disk Hygiene:** <Pass | Watch | Fail> — <overlap, merge-tree, rebase drift, branch/worktree cleanup, free disk GB>
+- **2. Conformance & Evidence:** <Pass | Watch | Fail> — <manifest/plan counts, over-claim check>
+- **3. Anti-Fossilization:** <Pass | Watch | Fail> — <unverified debt, missing plan links>
+- **4. Complexity, Structure & Safety:** <Pass | Watch | Fail> — <safety scan, hotspots, shaving zone, duplication signals, dependency diffs>
+- **5. Maintenance (Dependabot & Issues):** <Pass | Watch | Fail> — <open bot PRs & actions, open issues>
+- **6. Doc & ADR Housekeeping:** <Pass | Watch | Fail> — <ADR statuses/index/collisions, broken links, stale release claims>
+- **7. CI Health & Badge Hygiene:** <Pass | Watch | Fail> — <latest base push, active/base/scheduled failures, recurring flakes, README badge warnings>
+- **Project Extensions & Tallies:** <omit if none, or summarize `.github/governor.json` checks/tallies>
+
+#### 3. Findings, Utilization & Recommended Merge Order
+- <Concrete file/branch/PR/issue/doc/CI findings, worker pivot plan, and merge order>
+
+#### 4. Steering & Maintenance Actions Taken
+- <Exact steer/queue/replace/cancel, Dependabot/issue, doc/ADR, CI rerun, or Git cleanup actions, or "None — all workers on track.">
+```

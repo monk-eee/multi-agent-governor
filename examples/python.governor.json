@@ -1,0 +1,20 @@
+{
+  "base": "main",
+  "hotspot_lines": 600,
+  "min_free_gb": 25,
+  "adr_dir": "docs/adr",
+  "duplication_probes": [
+    {
+      "name": "duplicated httpx/requests client factory",
+      "pattern": "def\\s+build_\\w*client\\s*\\(",
+      "scope": "src",
+      "min_files": 3
+    },
+    {
+      "name": "duplicated pytest app fixture",
+      "pattern": "def\\s+test_client\\s*\\(",
+      "scope": "tests",
+      "min_files": 3
+    }
+  ]
+}
