@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-03
+
+- Clarify local skill-authoring versus live governance, explicit repository/action authority, file ownership, and stop-on-scope-correction behavior.
+- Add qualitative coordinator reviews for PR checklists, ADR track dependencies, curated release notes, and zero-clone adoption recipes. The deterministic auditor and its report format are unchanged.
+
 ## [0.2.0] - 2026-12-02
 
 - Gate 4 lists large source files for review starting at 1,000 lines. A non-exempt file triggers an alert at 2,000 lines, or if it grows by at least 150 net lines into or within the watch band. `hotspot_lines` and `--hotspot-lines` remain aliases for the soft limit.
@@ -23,6 +28,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.2.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.1
 [0.2.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.0
 [0.1.2]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.2
 [0.1.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.1
