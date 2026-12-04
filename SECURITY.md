@@ -8,4 +8,6 @@ Dependabot alerts and security updates are enabled for this repository. Where a 
 
 The auditor invokes local Git and can query a forge using credentials already available to `gh` or `az`. The auditor's own checks do not change the target repository. **It is not a sandbox:** a target's `.github/governor.json` can specify `extra_checks` that run with your user's permissions. Inspect that file before auditing a repository you did not author. `--skip-forge` does not disable those commands.
 
+`required_ci_evidence` is different from `extra_checks`: it reads the rule from the comparison ref and queries GitHub Actions with read-only requests. It does not execute workflow steps locally. Use a trusted checkout, pass `--base` explicitly if auditing from a worker checkout, and review changes to proof workflows and tests before trusting their results.
+
 The installer replaces this project's named skill, agent and license entries in the selected Copilot directory. Use a temporary `--target` to inspect a release before installing it for your account. Get distributions from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [check their SHA-256 digests](docs/releases.md#verify-a-download). A checksum is not a signature.

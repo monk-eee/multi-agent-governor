@@ -18,10 +18,10 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.2.1, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.3.0, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.2.1-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.3.0-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -68,6 +68,44 @@ The **overlap check** sees saved, uncommitted edits; workers don't have to commi
 
 In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again.
 
+### Verify a project-specific CI rule (optional)
+
+Starting with v0.3.0, you can require a named CI step as proof of a repository rule. No CI evidence rules are enabled by default.
+
+1. Describe the rule and what would prove it in `.github/governor.md`. For example, [Oxidizer's Rust runtime rule](#example-oxidizers-arty-runtime) requires a real request and spawned tasks to execute on `arty`.
+2. Set up a GitHub Actions workflow on `push` that checks out the pushed commit and runs the required tests. Give the proof job and test step unique display names. For the example below, use `.github/workflows/runtime-evidence.yml`, the job name `Arty runtime conformance`, and the step name `Verify arty execution`. Make that step fail if a required test fails, is skipped, or never runs.
+3. Add this to `.github/governor.json` on the comparison branch, alongside any existing options. Governor reads the rule from the chosen comparison ref, not the worker's copy.
+
+   ```json
+   {
+     "required_ci_evidence": [
+       {
+         "name": "oxidizer/arty-runtime",
+         "workflow": "runtime-evidence.yml",
+         "job": "Arty runtime conformance",
+         "step": "Verify arty execution"
+       }
+     ]
+   }
+   ```
+
+4. Once the policy is on `main` and the proof workflow has run on your worker branch, run from a trusted checkout with a current `gh` CLI signed in:
+
+   ```sh
+   git fetch origin main
+   uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo . --base main
+   ```
+
+Read **Required CI Evidence**. `PASS` means both the exact job and step succeeded on the latest push run for a clean worktree's full commit SHA. `FAIL` names the required job or step that failed. Missing, skipped, pending, stale, or unavailable evidence is `UNVERIFIED`; neither a green workflow nor a result for a different commit substitutes for the proof. In `--json` output, see `ci_health.required_evidence` and `worktrees[].head_sha`.
+
+The policy comes from the same comparison ref as the audit, normally the last-fetched `origin/<base>`. These checks use read-only GitHub Actions lookups independent of `--ci-runs`. A PR-only workflow, Azure Pipelines, or `--skip-forge` cannot verify this policy today; the existing CI health checks are unchanged. Review the CI definition and tests as well: the audit verifies recorded results, not which assertions the job actually made.
+
+#### Example: Oxidizer's `arty` runtime
+
+This is an Oxidizer rule, not a Rust default. In review, look for a production worker per core, no normal HTTP/domain path that spawns on Tokio, a single passive Tokio I/O/timer reactor, and monitoring disabled by default with an opt-in. Test-only Tokio fallback is not proof of production routing.
+
+The `Verify arty execution` step should exercise the production wiring with a real request and assert runtime worker identity in its handler, in `exec::spawn`, and in `exec::spawn_blocking` on the blocking pool. Also assert in-flight work drains on shutdown and TLS and `ConnectInfo` still work. Do not rely on thread names, startup success, or a grep for disallowed calls in place of those tests.
+
 ## What the audit checks
 
 | Check | What you'll find in the report |
@@ -78,7 +116,7 @@ In the coordinator chat, ask which branches to review together or which to merge
 | 4. Code changes | Large files (informational soft watch band, hard ceiling, and net growth alerts on branches), repeated helpers, dependency file changes, and patterns to review in new Rust, Python, JavaScript/TypeScript, C#, or Go code. |
 | 5. Maintenance | Open Dependabot or Renovate pull requests and their check status, plus GitHub issues or Azure DevOps work items. |
 | 6. Documentation | ADR numbering and index problems, broken links, agent instructions that may need a refresh, and release examples that still point readers to an older version. |
-| 7. CI | Recent GitHub Actions or Azure Pipelines runs, jobs that fail repeatedly, and README badges that aren't scoped to push events. |
+| 7. CI | Recent GitHub Actions or Azure Pipelines runs, jobs that fail repeatedly, README badges that aren't scoped to push events, and optional per-commit GitHub Actions evidence. |
 
 You don't need a config file to get started. To change the base branch or thresholds, copy a [Python](examples/python.governor.json), [Rust](examples/rust.governor.json), [.NET](examples/dotnet.governor.json), or [TypeScript](examples/typescript.governor.json) example to `.github/governor.json`. For instructions specific to your project, add a `.github/governor.md` like [this example](examples/governor.md).
 

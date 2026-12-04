@@ -8,21 +8,34 @@ from pathlib import Path
 import re
 import subprocess
 
+from .git_ops import batch_read_git_files
 from .models import ConformanceReport, ExtraCheckResult, TallyReport
 
 ADR_UNVERIFIED_RE = re.compile(r"(?i)\b(not documented|unverified|still a guess|unknown)\b")
 
 
-def load_repo_config(repo: Path) -> dict[str, object]:
-    cfg_path = repo / ".github" / "governor.json"
-    if not cfg_path.is_file():
-        return {}
+def load_repo_config(repo: Path, *, ref: str | None = None) -> dict[str, object]:
+    path = ".github/governor.json"
+    if ref is None:
+        cfg_path = repo / path
+        if not cfg_path.is_file():
+            return {}
+        source = str(cfg_path)
+        try:
+            content = cfg_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RuntimeError(f"invalid {source}: {exc}") from exc
+    else:
+        source = f"{ref}:{path}"
+        content = batch_read_git_files(repo, ref, [path]).get(path)
+        if content is None:
+            return {}
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"invalid {cfg_path}: {exc}") from exc
+        data = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid {source}: {exc}") from exc
     if not isinstance(data, dict):
-        raise RuntimeError(f"{cfg_path} must be a JSON object")
+        raise RuntimeError(f"{source} must be a JSON object")
     return data
 
 

@@ -23,6 +23,7 @@ Keep this skill's **core** stable and project-agnostic (the 7 gates + steering d
   - Overrides `base` branch, `soft_lines` / `hard_lines` / `large_file_growth_lines` / `large_file_exemptions`, `min_free_gb` disk threshold, and optional `adr_dir`.
   - Sets `agents_md_max_stale_commits` (non-negative integer, default `50`) and optionally replaces the release-pin document list with `version_pin_docs` (repository-relative file paths).
   - Declares `extra_checks` (read-only project scripts such as conformance/recording audits).
+  - Declares optional `required_ci_evidence` rules (`name`, GitHub Actions `workflow` filename, exact `job` and `step` display names). For these rules only, use the config committed on the comparison ref, not a worker's copy.
   - Declares `tallies` (project-specific running ledgers) counted automatically every cycle.
   - Declares `duplication_probes` (Rule-of-Three repo-specific regex probes for repeated helpers across files).
 - **`.github/governor.md`** (optional qualitative rules):
@@ -65,6 +66,7 @@ Run these steps only for an authorized governance cycle (initial check and each 
 3. **Gate 2 — Conformance & Evidence Honesty**
    - When the repo has conformance manifests (e.g., `specs/conformance/*.json`) or verification/recording plans, run the repo's read-only audit script and inspect manifest diffs.
    - Reject parity over-claiming: verify no operation is marked `exact` / verified without recorded evidence, and confirm code operation registries match manifests.
+   - Use `ci_health.required_evidence` for configured project rules. Only a passing named job and step on the GitHub Actions push run for the clean worktree's exact commit satisfy the rule. A failed proof blocks the completion claim; missing, skipped, unavailable, or stale proof is unverified. Review the assertions as well: a language-specific heuristic or an unrelated green workflow is not runtime evidence.
    - For drop-in replacements, verify that the default invocation preserves the original service/port surface and security policy. Require explicit opt-ins for extensions, real-binary endpoint tests, and accurate client endpoint instructions; readiness alone does not establish protocol compatibility.
 
 4. **Gate 3 — Anti-Fossilization**

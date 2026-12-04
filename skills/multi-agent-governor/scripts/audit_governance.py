@@ -6,7 +6,7 @@
 
 Checks worktree isolation, dry-run merges, Git/disk hygiene, multi-language
 safety regressions, soft/hard large-file bands & Rule-of-Three duplication, Dependabot/issues,
-cross-workflow CI health + README badges, and doc/ADR housekeeping. Never
+cross-workflow CI health, required CI evidence, README badges, and doc/ADR housekeeping. Never
 modifies the target repository.
 """
 
@@ -24,6 +24,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from governor.ci_evidence import audit_ci_evidence
 from governor.docs_adr import audit_docs_and_adrs
 from governor.extensions import audit_conformance, load_repo_config, run_extra_checks, run_tallies
 from governor.forge import audit_ci_health, audit_maintenance
@@ -119,7 +120,7 @@ def run_audit(
             WorktreeReport(
                 path=str(wt_path),
                 branch=branch,
-                head=head,
+                head=head[:12],
                 behind_base=behind,
                 ahead_base=ahead,
                 dirty_files=d_files,
@@ -137,6 +138,7 @@ def run_audit(
                     exemptions=large_file_exemptions,
                 ),
                 dep_changes=dep_hits,
+                head_sha=head,
             )
         )
 
@@ -151,6 +153,9 @@ def run_audit(
     report.maintenance = audit_maintenance(repo, report.git_hygiene.remote_host, compare_ref, skip_forge)
     report.ci_health = audit_ci_health(
         repo, report.git_hygiene.remote_host, effective_base, compare_ref, skip_forge, limit=ci_runs
+    )
+    report.ci_health.required_evidence = audit_ci_evidence(
+        repo, compare_ref, report.git_hygiene.remote_host, report.worktrees, skip_forge
     )
     report.docs_adr = audit_docs_and_adrs(repo, compare_ref, config, report.worktrees)
     report.structure = audit_structure(
@@ -204,7 +209,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-forge",
         action="store_true",
-        help="Skip remote forge (GitHub/ADO) Dependabot PR, open-issue, and CI run lookup",
+        help="Skip remote forge (GitHub/ADO) Dependabot PR, open-issue, and CI run/evidence lookup",
     )
     parser.add_argument(
         "--ci-runs",

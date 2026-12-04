@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-04
+
+- Add opt-in `required_ci_evidence` rules for exact-commit GitHub Actions jobs and steps. The audit reports passed, failed, and unverified evidence separately under `ci_health.required_evidence`; `worktrees[].head_sha` records the full commit SHA.
+- Add a quick start using Oxidizer's `arty` runtime rule to show how to prove a repository-specific requirement without imposing it on every Rust project.
+
 ## [0.2.1] - 2026-12-03
 
 - Clarify local skill-authoring versus live governance, explicit repository/action authority, file ownership, and stop-on-scope-correction behavior.
@@ -28,6 +33,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.3.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.0
 [0.2.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.1
 [0.2.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.0
 [0.1.2]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.1.2

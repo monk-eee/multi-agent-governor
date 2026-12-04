@@ -113,6 +113,11 @@ def print_text(report: AuditReport) -> None:
     print(f"  README workflow badge warnings: {len(ci.readme_badge_warnings)}")
     for w in ci.readme_badge_warnings[:10]:
         print(f"    - {w}")
+    if ci.required_evidence:
+        print(f"\n=== Required CI Evidence (policy: {gh.compare_ref}:.github/governor.json) ===")
+        for proof in ci.required_evidence:
+            link = f" | {proof.url}" if proof.url else ""
+            print(f"  [{proof.status.upper()}] {proof.name} | {proof.branch}@{proof.sha[:12]}: {proof.note}{link}")
 
     da = report.docs_adr
     print("\n=== Doc & ADR Housekeeping ===")
