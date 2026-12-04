@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from io import StringIO
 import json
 import os
@@ -18,9 +19,11 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(REPO_ROOT))
 
 import audit_governance  # noqa: E402
+from governor.ci_evidence import audit_ci_evidence  # noqa: E402
 from governor.docs_adr import audit_docs_and_adrs, audit_readme_badges  # noqa: E402
 from governor.forge import audit_ci_health, audit_maintenance, classify_dependency_pr  # noqa: E402
 from governor.git_ops import detect_remote_host, parse_ado_repo, parse_github_repo  # noqa: E402
+from governor.models import WorktreeReport  # noqa: E402
 from governor.safety_structure import audit_disk_health, scan_diff_safety  # noqa: E402
 import install as installer  # noqa: E402
 from scripts.verify_dist import verify  # noqa: E402
@@ -55,6 +58,34 @@ def _init_repo(root: Path) -> Path:
     _git(root, "add", ".")
     _git(root, "commit", "-m", "initial")
     return root
+
+
+def _commit_ci_evidence_policy(repo: Path) -> None:
+    _git(repo, "remote", "add", "origin", "https://github.com/octo/demo.git")
+    (repo / ".github").mkdir()
+    (repo / ".github" / "governor.json").write_text(
+        json.dumps({"required_ci_evidence": [{
+            "name": "arty-runtime",
+            "workflow": "runtime-evidence.yml",
+            "job": "Runtime conformance",
+            "step": "Verify runtime execution",
+        }]}),
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".github/governor.json")
+    _git(repo, "commit", "-m", "require runtime CI evidence")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def _workflow_run(sha: str) -> dict[str, object]:
+    return {
+        "id": 50, "run_attempt": 2, "head_sha": sha, "event": "push",
+        "status": "completed", "conclusion": "success",
+    }
+
+
+def _runtime_job(steps: list[dict[str, str]]) -> dict[str, object]:
+    return {"name": "Runtime conformance", "status": "completed", "conclusion": "success", "steps": steps}
 
 
 class MultiAgentGovernorTests(unittest.TestCase):
@@ -336,6 +367,91 @@ class MultiAgentGovernorTests(unittest.TestCase):
                 self.assertEqual(ci.recurring_failed_jobs, {"fuzz": 1})
                 maint = audit_maintenance(repo, "github", "main", skip_forge=False)
                 self.assertEqual(maint.source, "github:octo/demo")
+
+    def test_required_ci_evidence_uses_comparison_policy_and_exact_worktree_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            _commit_ci_evidence_policy(repo)
+            wt = Path(tmp) / "worker"
+            _git(repo, "worktree", "add", "-b", "feat/runtime", str(wt))
+            (wt / ".github" / "governor.json").write_text("{}", encoding="utf-8")
+            _git(wt, "commit", "-am", "drop policy on feature branch")
+            sha = _git(wt, "rev-parse", "HEAD")
+            (repo / "README.md").write_text("# Uncommitted edit\n", encoding="utf-8")
+
+            proof_step = {"name": "Verify runtime execution", "status": "completed", "conclusion": "success"}
+            run_endpoint = f"repos/octo/demo/actions/workflows/runtime-evidence.yml/runs?head_sha={sha}&event=push&per_page=1"
+            job_endpoint = "repos/octo/demo/actions/runs/50/attempts/2/jobs?per_page=100"
+            responses = {
+                run_endpoint: {"workflow_runs": [_workflow_run(sha)]},
+                job_endpoint: [{"jobs": []}, {"jobs": [_runtime_job([proof_step])]}],
+            }
+            reads: list[str] = []
+            real_run = subprocess.run
+
+            def fake_run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "git":
+                    return real_run(cmd, **kwargs)
+                if cmd[:3] in (["gh", "pr", "list"], ["gh", "issue", "list"], ["gh", "run", "list"]):
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+                if cmd[:2] == ["gh", "api"]:
+                    self.assertIn("GET", cmd)
+                    endpoint = cmd[-1]
+                    reads.append(endpoint)
+                    if endpoint == job_endpoint:
+                        self.assertIn("--paginate", cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(responses[endpoint]), stderr="")
+                self.fail(f"Unexpected command: {cmd}")
+
+            with patch("governor.ci_evidence.subprocess.run", side_effect=fake_run):
+                report = audit_governance.run_audit(wt)
+            self.assertEqual(reads, [run_endpoint, job_endpoint])
+
+            evidence = {entry["branch"]: entry for entry in asdict(report)["ci_health"]["required_evidence"]}
+            self.assertEqual(evidence["feat/runtime"]["sha"], sha)
+            self.assertEqual(evidence["feat/runtime"]["status"], "pass")
+            self.assertEqual(evidence["feat/runtime"]["url"], "https://github.com/octo/demo/actions/runs/50/attempts/2")
+            self.assertEqual(evidence["main"]["status"], "unverified")
+            self.assertIn("uncommitted", evidence["main"]["note"])
+            with patch("sys.stdout", new_callable=StringIO) as output:
+                audit_governance.print_text(report)
+            self.assertIn(f"[PASS] arty-runtime | feat/runtime@{sha[:12]}", output.getvalue())
+
+    def test_required_ci_evidence_does_not_inherit_missing_stale_or_skipped_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(Path(tmp) / "repo")
+            _commit_ci_evidence_policy(repo)
+            sha = _git(repo, "rev-parse", "HEAD")
+            wt = WorktreeReport(str(repo), "main", sha[:12], 0, 0, head_sha=sha)
+            run = _workflow_run(sha)
+            stale_sha = sha[:-1] + ("0" if sha[-1] != "0" else "1")
+            step = {"name": "Verify runtime execution", "status": "completed"}
+            cases = [
+                ([], [], "unverified", "no push workflow run"),
+                ([{**run, "head_sha": stale_sha}], [], "unverified", "exact commit"),
+                ([{**run, "status": "in_progress"}], [], "unverified", "in_progress"),
+                ([run], [], "unverified", "job 'Runtime conformance' is missing"),
+                ([run], [_runtime_job([])], "unverified", "step 'Verify runtime execution' is missing"),
+                ([run], [_runtime_job([{**step, "conclusion": "skipped"}])], "unverified", "skipped"),
+                ([run], [_runtime_job([{**step, "conclusion": "failure"}])], "fail", "failure"),
+            ]
+            for runs, jobs, status, note in cases:
+                with self.subTest(note=note), patch(
+                    "governor.ci_evidence._github_json",
+                    side_effect=[{"workflow_runs": runs}, [{"jobs": jobs}]],
+                ):
+                    [proof] = audit_ci_evidence(repo, "origin/main", "github", [wt], skip_forge=False)
+                    self.assertEqual(proof.status, status)
+                    self.assertIn(note, proof.note)
+
+            with patch("governor.ci_evidence._github_json") as lookup:
+                [offline] = audit_ci_evidence(repo, "origin/main", "github", [wt], skip_forge=True)
+                [unsupported] = audit_ci_evidence(repo, "origin/main", "azure-devops", [wt], skip_forge=False)
+            lookup.assert_not_called()
+            self.assertEqual(offline.status, "unverified")
+            self.assertIn("--skip-forge", offline.note)
+            self.assertEqual(unsupported.status, "unverified")
+            self.assertIn("azure-devops", unsupported.note)
 
     def test_disk_health_and_installer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

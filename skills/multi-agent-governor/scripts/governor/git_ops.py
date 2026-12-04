@@ -45,7 +45,7 @@ def list_worktrees(repo: Path) -> list[tuple[Path, str, str, bool]]:
             current_branch = "(detached)"
             current_prunable = False
         elif line.startswith("HEAD "):
-            current_head = line.removeprefix("HEAD ").strip()[:12]
+            current_head = line.removeprefix("HEAD ").strip()
         elif line.startswith("branch "):
             ref = line.removeprefix("branch ").strip()
             current_branch = ref.removeprefix("refs/heads/")
@@ -262,7 +262,7 @@ def audit_git_hygiene(
             branch == "(detached)"
             and run_git(repo, "merge-base", "--is-ancestor", head, compare_ref).returncode == 0
         ):
-            hygiene.idle_merged_worktrees.append(f"{wt_path} ({branch} @ {head})")
+            hygiene.idle_merged_worktrees.append(f"{wt_path} ({branch} @ {head[:12]})")
 
     hygiene.merged_local_branches.sort()
     hygiene.merged_remote_branches.sort()

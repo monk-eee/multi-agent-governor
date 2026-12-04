@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 
 @dataclass
@@ -20,6 +21,7 @@ class WorktreeReport:
     hotspots: list[str] = field(default_factory=list)
     dep_changes: list[str] = field(default_factory=list)
     build_cache_gb: float = 0.0
+    head_sha: str = ""
 
 
 @dataclass
@@ -110,6 +112,22 @@ class CiRunFailure:
     failed_jobs: list[str] = field(default_factory=list)
 
 
+CiEvidenceStatus = Literal["pass", "fail", "unverified"]
+
+
+@dataclass
+class CiEvidenceResult:
+    name: str
+    branch: str
+    sha: str
+    workflow: str
+    job: str
+    step: str
+    status: CiEvidenceStatus = "unverified"
+    note: str = ""
+    url: str = ""
+
+
 @dataclass
 class CiHealthReport:
     source: str = "skipped"
@@ -120,6 +138,7 @@ class CiHealthReport:
     failed_runs: list[CiRunFailure] = field(default_factory=list)
     recurring_failed_jobs: dict[str, int] = field(default_factory=dict)
     readme_badge_warnings: list[str] = field(default_factory=list)
+    required_evidence: list[CiEvidenceResult] = field(default_factory=list)
 
 
 @dataclass
