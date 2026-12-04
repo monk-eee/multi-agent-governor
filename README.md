@@ -12,16 +12,16 @@
 
 Multi-Agent Governor shows what coding agents are changing in separate Git worktrees. If two agents edit the same file, the report names the file and both branches. An overlap doesn't necessarily mean there's a conflict, but it tells you which changes to review together.
 
-You can read the report yourself or ask the [Copilot agent](agents/multi-agent-governor.agent.md) to suggest a merge order. The [skill](skills/multi-agent-governor/SKILL.md) describes how it uses the report. The audit doesn't merge pull requests or delete branches.
+You can read the report yourself or ask the [Copilot agent](agents/multi-agent-governor.agent.md) to coordinate reviews and merges. The [skill](skills/multi-agent-governor/SKILL.md) describes how it uses the report. The audit itself doesn't merge pull requests or delete branches; the coordinator can do those things with your authorization.
 
 ## Quick start
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.3.0, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.3.1, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.3.0-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.3.1-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -34,6 +34,8 @@ uv run --locked python install.py
 ```
 
 Add `--symlink` to the installer command if you want your edits in the clone to show up in Copilot. If you use Poetry, follow the [developer guide](DEVELOPER.md).
+
+Copy installs don't update when the clone changes. Rerun the installer after updating, then start a new coordinator chat to load the updated skill and agent.
 
 ### Set up the agents
 
@@ -67,6 +69,14 @@ The base branch defaults to `main`. Use `--base develop`, for example, if that's
 The **overlap check** sees saved, uncommitted edits; workers don't have to commit or push first. The **merge check** compares each worker's committed branch with the base. A clean result doesn't tell you whether two workers' branches will merge with each other or whether their code passes tests.
 
 In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again.
+
+### Authorize ongoing coordination
+
+For audit-and-execute cycles, give the coordinator standing permission with a bounded scope, for example:
+
+> In this repository, on every next cycle, merge audited PRs once required checks, reviews, evidence, and prerequisites pass; arrange branch updates with their owners; clean up verified merged branches and inactive clean worktrees; and dispatch workers onto already approved tasks. Do not publish releases or expand scope.
+
+That permission carries across follow-up cycles; you don't need to repeat "merge and dispatch." The coordinator must verify actual merges and report exact blockers for PRs it leaves open, rather than only listing them as ready. It still needs working forge/session tools and your account's permissions. Say `audit only` to suspend actions for a request or explicitly revoke standing permission to stop future execution. Without action permission, an audit remains read-only.
 
 ### Verify a project-specific CI rule (optional)
 

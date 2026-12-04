@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.3.1] - 2026-12-04
+
+- Separate the read-only auditor from authorized coordinator actions. Standing authority now explicitly carries across `next cycle` follow-ups, with an execution step for all eligible PRs, verified merge and cleanup results, and exact blockers instead of repeated permission activation.
+- Clarify that copy installs need reinstalling and a new coordinator chat to load updated rules.
+
 ## [0.3.0] - 2026-12-04
 
 - Add opt-in `required_ci_evidence` rules for exact-commit GitHub Actions jobs and steps. The audit reports passed, failed, and unverified evidence separately under `ci_health.required_evidence`; `worktrees[].head_sha` records the full commit SHA.
@@ -33,6 +38,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.3.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.1
 [0.3.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.0
 [0.2.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.1
 [0.2.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.0
