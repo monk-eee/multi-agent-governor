@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-18
+
+- Gate 1 now tells you how many more builds your machine can take and how many parallel jobs to give each one. Pass `--active-heavy N` to account for work already running or promised.
+- Use `--docker-stats` to see what local containers are using. The auditor leaves Docker alone by default.
+- Fix a crash when scanning build caches on a nearly full drive. Each worktree's drive is now checked separately.
+- Upgrading a copy install? Rerun the installer and start a new coordinator chat. No configuration changes are required.
+
 ## [0.3.1] - 2026-12-04
 
 - Separate the read-only auditor from authorized coordinator actions. Standing authority now explicitly carries across `next cycle` follow-ups, with an execution step for all eligible PRs, verified merge and cleanup results, and exact blockers instead of repeated permission activation.
@@ -38,6 +45,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.4.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.4.0
 [0.3.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.1
 [0.3.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.0
 [0.2.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.2.1

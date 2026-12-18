@@ -36,14 +36,15 @@ Run these steps only for an authorized governance cycle (initial check and each 
 
 1. **Discover active sessions, repo extensions, and worktrees**
    - Call `list_sessions` for the target workspace and `get_session_context(detail="digest", transcriptLimit=2)` on each active peer session.
+   - Count heavy operations running or already promised on the same host from authorized session evidence and prior reservations. Pass that count as `--active-heavy N` to the audit below. Count builds, linkers, image builds, container stack bring-up and full integration suites, not worktrees or idle agents. Never inspect unrelated sessions. If reservations cannot be reconciled, defer new heavy starts until clarified. Add `--docker-stats` only on explicit opt-in for local Docker visibility.
    - If `<repo-root>/.github/governor.md` exists, read it once to load repo-specific review rules.
    - Run the deterministic governance script (read-only) from the skill folder using `uv run` (macOS/Linux) or the active virtualenv's Python (`python` / `python3`):
      ```bash
-     uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main
+     uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count>
      ```
      Fallback when `uv` is unavailable:
      ```bash
-     python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main
+     python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count>
      ```
      Use `--skip-forge` when running offline. The script automatically loads `<repo-root>/.github/governor.json` when present and runs its declared `extra_checks`, `tallies`, and `duplication_probes`.
 
@@ -63,6 +64,8 @@ Run these steps only for an authorized governance cycle (initial check and each 
        4. Delete merged local branches (`git branch -d <branch>`).
      - Never delete an unmerged branch without confirming whether it should be PR'd or intentionally retired.
    - **Disk-space guardrail:** Check `disk_health.free_gb` against `min_free_gb` (default `25 GB`) and per-worktree build caches (`target/`, `node_modules/`, `bin/`, `obj/`). If free space is low, recommend moving build caches (e.g., `CARGO_TARGET_DIR`) to a secondary drive or pruning stale worktree build dirs before workers hit ENOSPC.
+   - **One host, one budget:** Use `resource_budget` and `disk_health.disk_free_gib` across local workers. `new_heavy` is additional capacity, not a per-worker allowance. `jobs_per_build` caps parallel jobs for each newly admitted build. Check separate cache volumes before use. Prefer approved shared download/compiler caches but isolate writable outputs per worktree. Never change global environment settings, purge caches, stop containers or interrupt active work to free resources.
+   - **Pressure:** Report zero capacity or unknown required signals as Watch for dispatch, not a failed PR. Defer heavy starts; keep authorized lightweight work moving. Docker totals are optional context, not extra usage to subtract from host memory. The audit cannot enforce limits or detect other coordinators' reservations.
 
 3. **Gate 2 — Conformance & Evidence Honesty**
    - When the repo has conformance manifests (e.g., `specs/conformance/*.json`) or verification/recording plans, run the repo's read-only audit script and inspect manifest diffs.
@@ -129,6 +132,7 @@ Run these steps only for an authorized governance cycle (initial check and each 
    - Do not end an execution cycle with an authorized, eligible PR merely listed as "ready to merge." Either execute and verify the merge, or name the concrete reason it could not be completed.
 
 10. **Continuous Utilization & Steering**
+   - Allocate at most `new_heavy` starts once per snapshot, oldest eligible prerequisite first. Record each reservation before queueing: worker, operation and numeric job cap. Include the cap in the assignment (`cargo build -j N`, `dotnet build -m:N`, or equivalent); never send `0` as a job limit. Serialize unbounded suites and container bring-up; require no other heavy reservations and defer other starts until complete. Do not queue automatic heavy follow-ons. Reconcile completion/cancellation, release each reservation once, and resample before the next batch. Carry outstanding reservations and deferred work into the handoff. Under pressure pivot to review, planning or small edits within scope; never waive verification.
    - **Keep workers utilized within approved scope:** if a worker finishes, hits a blocked/deferred scope, or waits on another branch, pivot it onto an already authorized zero-overlap track. If none exists, report the blocker and propose work; never invent authority, widen an allowlist, or launch work in another repository just to keep workers busy.
    - Use existing standing cycle-dispatch authority before sending messages to peer agents (`send_message`); ask only when that action is not already authorized.
    - Prefer `delivery: "queue"` over `delivery: "steer"`. Reserve `steer` for imminent file collisions, destructive mistakes, or hard contract violations.
@@ -147,7 +151,7 @@ Present every cycle concisely using this structure:
 | --- | --- | --- | --- |
 
 #### 2. Seven-Gate Scorecard
-- **1. Isolation, Merge, Git & Disk Hygiene:** <Pass | Watch | Fail> — <overlap, merge-tree, rebase drift, branch/worktree cleanup, free disk GB>
+- **1. Isolation, Merge, Git & Disk Hygiene:** <Pass | Watch | Fail> — <overlap, merge-tree, rebase drift, cleanup, free disk, CPU demand, memory headroom, optional Docker totals, reservations, new slots x jobs, deferred work/recheck>
 - **2. Conformance & Evidence:** <Pass | Watch | Fail> — <manifest/plan counts, over-claim check>
 - **3. Anti-Fossilization:** <Pass | Watch | Fail> — <unverified debt, missing plan links>
 - **4. Complexity, Structure & Safety:** <Pass | Watch | Fail> — <safety scan, large-file ceiling/growth, duplication signals, dependency diffs>

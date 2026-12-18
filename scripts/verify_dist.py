@@ -2,6 +2,7 @@
 
 import argparse
 from email.parser import BytesParser
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -59,8 +60,23 @@ def verify(dist: Path, version: str, tag: str | None) -> None:
                                   (Path("LICENSE"), notice)):
             if (target / installed).read_bytes() != (ROOT / origin).read_bytes():
                 raise ValueError(f"installed {installed} differs from source")
-        subprocess.run([python, "-I", target / skill / "scripts/audit_governance.py",
-                        "--repo", ROOT, "--skip-forge"], cwd=work, check=True)
+        audit = [python, "-I", target / skill / "scripts/audit_governance.py",
+                 "--repo", ROOT, "--skip-forge"]
+        subprocess.run(audit, cwd=work, check=True)
+        # Full reservations must prevent another build even on an idle CI runner.
+        output = subprocess.check_output(
+            [*audit, "--active-heavy", "2", "--json"], cwd=work, text=True
+        )
+        budget = json.loads(output)["resource_budget"]
+        if (budget["active_heavy"], budget["new_heavy"], budget["jobs_per_build"]) != (2, 0, 0):
+            raise ValueError("installed governor allowed work beyond the two reserved slots")
+        # Exercise the low-space cache scan without filling the runner's disk.
+        output = subprocess.check_output(
+            [*audit, "--min-free-gb", "1000000", "--json"], cwd=work, text=True
+        )
+        report = json.loads(output)
+        if not report["disk_health"]["low_space"] or report["resource_budget"]["new_heavy"]:
+            raise ValueError("installed governor did not defer builds on low disk")
         subprocess.run([installer, "--target", target, "--uninstall"], cwd=work, check=True)
         if any((target / path).exists() for path in (agent, skill, notice)):
             raise ValueError("uninstall left part of the distribution behind")
