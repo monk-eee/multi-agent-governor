@@ -7,14 +7,14 @@ import math
 import os
 from pathlib import Path
 import re
-import subprocess
+from subprocess import SubprocessError, run
 import sys
 import time
 
 from .models import DiskHealthReport, ResourceBudget
 
 GIB = 1024**3
-PROBE_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+PROBE_ERRORS = (OSError, ValueError, SubprocessError)
 
 
 def _windows_times() -> tuple[int, int]:
@@ -51,15 +51,15 @@ def _available_memory() -> tuple[int, str]:
             raise ctypes.WinError()
         return status.available, "estimated"
     if sys.platform == "darwin":
-        stats = subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=2)
+        stats = run(["/usr/bin/vm_stat"], check=True, capture_output=True, text=True, timeout=2).stdout
         size = re.search(r"page size of (\d+) bytes", stats)
         pages = re.findall(r"^Pages (?:free|inactive):\s+(\d+)", stats, re.MULTILINE)
         if not size or len(pages) != 2:
             raise ValueError("unrecognized vm_stat output")
-        level = subprocess.check_output(
+        level = run(
             ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
-            text=True, timeout=2,
-        ).strip()
+            check=True, capture_output=True, text=True, timeout=2,
+        ).stdout.strip()
         pressure = {"1": "normal", "2": "warning", "4": "critical"}.get(level)
         if not pressure:
             raise ValueError("unknown macOS memory pressure level")
@@ -78,10 +78,10 @@ def _docker_stats(report: ResourceBudget) -> None:
     elif sys.platform == "darwin" and (Path.home() / ".docker/run/docker.sock").is_socket():
         endpoint = f"unix://{Path.home()}/.docker/run/docker.sock"
     env = {key: value for key, value in os.environ.items() if not key.startswith("DOCKER_")}
-    rows = subprocess.check_output(
+    rows = run(
         ["docker", "--host", endpoint, "stats", "--no-stream", "--format", "{{.CPUPerc}} {{.MemUsage}}"],
-        env=env, text=True, stderr=subprocess.DEVNULL, timeout=5,
-    ).splitlines()
+        env=env, check=True, capture_output=True, text=True, timeout=5,
+    ).stdout.splitlines()
     cpu = memory = 0.0
     for row in rows:
         match = re.fullmatch(r"([\d.]+)%\s+([\d.]+)([KMGT]?i?B)\s*/.*", row)
