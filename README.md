@@ -18,10 +18,10 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.3.1, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.4.0, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.3.1-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.4.0-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -120,7 +120,7 @@ The `Verify arty execution` step should exercise the production wiring with a re
 
 | Check | What you'll find in the report |
 | --- | --- |
-| 1. Worktrees | Files changed in more than one worktree, dry-run merge results against the base branch, branches to review for cleanup, and disk usage. |
+| 1. Worktrees | Overlapping files, dry-run merges, cleanup candidates, and [how much work the machine can take on](#how-gate-1-budgets-local-builds). |
 | 2. Conformance | Counts of operations by their recorded status, if the repository has conformance manifests. The counts don't independently verify those operations. |
 | 3. Assumptions in decision records | Architecture decision records (ADRs) containing phrases like "unverified" or "still a guess". ADRs aren't required to run the audit. |
 | 4. Code changes | Large files (informational soft watch band, hard ceiling, and net growth alerts on branches), repeated helpers, dependency file changes, and patterns to review in new Rust, Python, JavaScript/TypeScript, C#, or Go code. |
@@ -129,6 +129,85 @@ The `Verify arty execution` step should exercise the production wiring with a re
 | 7. CI | Recent GitHub Actions or Azure Pipelines runs, jobs that fail repeatedly, README badges that aren't scoped to push events, and optional per-commit GitHub Actions evidence. |
 
 You don't need a config file to get started. To change the base branch or thresholds, copy a [Python](examples/python.governor.json), [Rust](examples/rust.governor.json), [.NET](examples/dotnet.governor.json), or [TypeScript](examples/typescript.governor.json) example to `.github/governor.json`. For instructions specific to your project, add a `.github/governor.md` like [this example](examples/governor.md).
+
+### How Gate 1 budgets local builds
+
+Two agents can work in separate worktrees without touching the same file
+and still bring your laptop to a crawl. Each compiler sees the same CPUs
+and assumes it can use them all. Starting a third build can make all three
+take longer, especially once the machine starts swapping.
+
+Suppose one agent is compiling, another is reviewing a PR, and a third
+wants to build. Count **one** heavy operation. Include a build you've
+already promised to a worker, even if it hasn't started yet. Otherwise two
+workers can claim the same spare capacity. The auditor doesn't discover
+reservations itself; `--active-heavy` defaults to zero.
+
+```sh
+python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo . --skip-forge --active-heavy 1
+```
+
+Here's how to read a possible result:
+
+```text
+heavy reservations: 1/2; new heavy slots: 1; jobs per new build: 3
+```
+
+Start **one more build** with up to three parallel jobs, for example
+`cargo build -j 3`. Leave the first build alone. If three agents are
+waiting, only one gets that slot. If the report says zero, don't pass
+`-j 0` to a build tool: defer the build, pick up a review or a small edit,
+and check again when the running job finishes. The coordinator keeps track
+of those promises; the audit doesn't enforce a lock across sessions.
+
+#### Tuning the defaults
+
+Optional `.github/governor.json` defaults (positive integers):
+
+```json
+{
+  "resource_budget": {
+    "max_heavy": 2,
+    "jobs_per_build": 4,
+    "reserve_gib": 4,
+    "heavy_gib": 4
+  }
+}
+```
+
+`max_heavy` limits simultaneous operations. `jobs_per_build` limits how
+much parallelism each gets. If your editor still lags during a single
+build, lower the job cap. If two builds finish compiling but run out of
+memory when both link, raise `heavy_gib` to the peak you observe or set
+`max_heavy` to 1. Run an unbounded integration suite on its own.
+
+`reserve_gib` leaves room for the desktop and other tools. With 12 GiB
+available and one reservation, the defaults leave 4 GiB for the desktop,
+4 GiB for the existing build and 4 GiB for one more. That's deliberately
+cautious: the first build may already be using some of its allowance, but
+it might also be about to start its most expensive phase.
+
+The auditor keeps one logical CPU free where possible, subtracts the larger
+of observed whole-CPU demand and reserved jobs, then divides the rest among
+new builds. A worktree below `min_free_gb`, unavailable host data or macOS
+warning/critical memory pressure stops new heavy starts. Check external
+cache drives separately. A shared download cache saves space, but give
+each worktree its own writable build outputs.
+
+#### What's measured
+
+Run on the host: Linux/macOS use one-minute load (not utilization); Windows
+samples system CPU time over 200 ms. Memory uses Linux `MemAvailable`,
+Windows available physical memory, or macOS free plus inactive pages and
+kernel pressure. These estimates are not container quotas. `--docker-stats`
+optionally samples aggregate CPU and memory via the local Docker socket or
+Windows named pipe, ignoring remote contexts. Missing Docker is reported
+without blocking host assessment. No daemon access by default.
+
+Docker totals help explain a busy machine. They aren't subtracted again
+because the host already accounts for that work. For automation, read
+`resource_budget.new_heavy`, `resource_budget.jobs_per_build` and
+`resource_budget.reasons` from `--json`. A zero budget isn't a failed PR.
 
 ### How Gate 4 handles large files
 

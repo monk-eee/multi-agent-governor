@@ -39,6 +39,7 @@ from governor.git_ops import (
 )
 from governor.models import AuditReport, WorktreeReport
 from governor.render import print_text
+from governor.resources import audit_resources
 from governor.safety_structure import (
     audit_disk_health,
     audit_structure,
@@ -69,6 +70,8 @@ def run_audit(
     soft_lines: int | None = None,
     hard_lines: int | None = None,
     large_file_growth_lines: int | None = None,
+    active_heavy: int = 0,
+    docker_stats: bool = False,
 ) -> AuditReport:
     config = load_repo_config(repo)
     effective_base = base or str(config.get("base", "main"))
@@ -150,6 +153,7 @@ def run_audit(
         repo, effective_base, compare_ref, local_base_behind, raw_worktrees, report.worktrees
     )
     report.disk_health = audit_disk_health(repo, live_wt_paths, min_free_gb=effective_min_free_gb)
+    report.resource_budget = audit_resources(report.disk_health, config, active_heavy, docker_stats)
     report.maintenance = audit_maintenance(repo, report.git_hygiene.remote_host, compare_ref, skip_forge)
     report.ci_health = audit_ci_health(
         repo, report.git_hygiene.remote_host, effective_base, compare_ref, skip_forge, limit=ci_runs
@@ -217,8 +221,14 @@ def main() -> int:
         default=20,
         help="Number of recent workflow runs across all workflows to inspect (default: 20)",
     )
+    parser.add_argument("--active-heavy", type=int, default=0,
+                        help="Heavy jobs running or reserved on this host (default: 0)")
+    parser.add_argument("--docker-stats", action="store_true",
+                        help="Include aggregate stats from the local Docker socket only")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
+    if args.active_heavy < 0:
+        parser.error("--active-heavy must be non-negative")
 
     repo = Path(args.repo).resolve()
     report = run_audit(
@@ -231,6 +241,8 @@ def main() -> int:
         skip_forge=args.skip_forge,
         ci_runs=args.ci_runs,
         min_free_gb=args.min_free_gb,
+        active_heavy=args.active_heavy,
+        docker_stats=args.docker_stats,
     )
     if args.json:
         print(json.dumps(asdict(report), indent=2))

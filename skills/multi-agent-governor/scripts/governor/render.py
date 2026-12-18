@@ -65,9 +65,27 @@ def print_text(report: AuditReport) -> None:
 
     dh = report.disk_health
     disk_flag = " [LOW DISK SPACE]" if dh.low_space else ""
-    print(f"  workspace disk free: {dh.free_gb:.2f} GB (min threshold: {dh.min_free_gb:.1f} GB){disk_flag}")
+    workspace = f"{dh.free_gb:.2f} GB" if dh.checked_path in dh.disk_free_gib else "unknown"
+    print(f"  workspace disk free: {workspace} (min threshold: {dh.min_free_gb:.1f} GB){disk_flag}")
     for wt_name, gb in sorted(dh.worktree_cache_gb.items(), key=lambda kv: -kv[1]):
         print(f"    - build cache in {wt_name}: {gb:.2f} GB")
+
+    budget = report.resource_budget
+    print("\n=== Gate 1: Host resource budget (advisory) ===")
+    print(f"  CPU demand: {budget.busy_cpus} / {budget.logical_cpus} logical CPUs; "
+          f"available memory: {budget.available_gib} GiB ({budget.memory_pressure})")
+    for path, free in dh.disk_free_gib.items():
+        if path != dh.checked_path:
+            print(f"  worktree disk free: {free:.2f} GiB at {path}")
+    if budget.containers is not None:
+        print(f"  local Docker: {budget.containers} containers, "
+              f"{budget.docker_cpu_percent}% CPU, {budget.docker_memory_gib} GiB used")
+    print(f"  heavy reservations: {budget.active_heavy}/{budget.max_heavy}; "
+          f"new heavy slots: {budget.new_heavy}; jobs per new build: {budget.jobs_per_build}")
+    if not budget.new_heavy:
+        print("  Defer heavy starts; continue lightweight work and recheck before dispatch.")
+    for reason in budget.reasons:
+        print(f"  - {reason}")
 
     maint = report.maintenance
     print(f"\n=== Maintenance Leg: Dependabot PRs & Open Issues ({maint.source}) ===")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import fnmatch
+import os
 from pathlib import Path
 import re
 import shutil
@@ -327,7 +328,7 @@ def _dir_size_gb(path: Path, max_entries: int = 50000) -> float:
     while stack and count < max_entries:
         cur = stack.pop()
         try:
-            with cur.iterdir() as it:
+            with os.scandir(cur) as it:
                 for entry in it:
                     count += 1
                     if count >= max_entries:
@@ -336,7 +337,7 @@ def _dir_size_gb(path: Path, max_entries: int = 50000) -> float:
                         if entry.is_symlink():
                             continue
                         if entry.is_dir():
-                            stack.append(entry)
+                            stack.append(Path(entry.path))
                         else:
                             total += entry.stat().st_size
                     except OSError:
@@ -350,21 +351,21 @@ def audit_disk_health(
     repo: Path, worktree_paths: list[Path], min_free_gb: float = 25.0
 ) -> DiskHealthReport:
     report = DiskHealthReport(checked_path=str(repo), min_free_gb=min_free_gb)
-    try:
-        usage = shutil.disk_usage(repo)
-        report.free_gb = round(usage.free / (1024**3), 2)
-        report.low_space = report.free_gb < min_free_gb
-    except OSError:
-        return report
-
-    # Only measure per-worktree build caches when disk space is getting tight (< 2x threshold)
-    # so normal cycles stay sub-second on healthy drives.
-    if report.free_gb < min_free_gb * 2:
-        for wt in worktree_paths:
+    for wt in dict.fromkeys([repo, *worktree_paths]):
+        try:
+            free = shutil.disk_usage(wt).free / (1024**3)
+        except OSError as exc:
+            report.errors.append(f"Disk unavailable at {wt}: {exc}")
+            continue
+        report.disk_free_gib[str(wt)] = round(free, 2)
+        if wt == repo:
+            report.free_gb = round(free, 2)
+        report.low_space |= free < min_free_gb
+        if free < min_free_gb * 2:
             wt_total = 0.0
             for dname in BUILD_CACHE_DIRS:
                 cand = wt / dname
-                if cand.is_dir():
+                if not cand.is_symlink() and cand.is_dir():
                     wt_total += _dir_size_gb(cand)
             if wt_total >= 0.5:
                 report.worktree_cache_gb[wt.name] = round(wt_total, 2)

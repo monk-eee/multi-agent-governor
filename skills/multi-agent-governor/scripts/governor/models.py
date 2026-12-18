@@ -31,6 +31,24 @@ class DiskHealthReport:
     min_free_gb: float = 25.0
     low_space: bool = False
     worktree_cache_gb: dict[str, float] = field(default_factory=dict)
+    disk_free_gib: dict[str, float] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ResourceBudget:
+    logical_cpus: int | None = None
+    busy_cpus: float | None = None
+    available_gib: float | None = None
+    memory_pressure: str = "unknown"
+    active_heavy: int = 0
+    max_heavy: int = 0
+    new_heavy: int = 0
+    jobs_per_build: int = 0
+    docker_cpu_percent: float | None = None
+    docker_memory_gib: float | None = None
+    containers: int | None = None
+    reasons: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -186,6 +204,7 @@ class AuditReport:
     overlapping_any_files: dict[str, list[str]] = field(default_factory=dict)
     git_hygiene: GitHygieneReport = field(default_factory=GitHygieneReport)
     disk_health: DiskHealthReport = field(default_factory=DiskHealthReport)
+    resource_budget: ResourceBudget = field(default_factory=ResourceBudget)
     maintenance: MaintenanceReport = field(default_factory=MaintenanceReport)
     ci_health: CiHealthReport = field(default_factory=CiHealthReport)
     docs_adr: DocsAdrReport = field(default_factory=DocsAdrReport)
