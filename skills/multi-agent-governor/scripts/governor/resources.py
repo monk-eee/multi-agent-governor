@@ -95,10 +95,7 @@ def _docker_stats(report: ResourceBudget) -> None:
     report.docker_memory_gib = round(memory / GIB, 2)
 
 
-def audit_resources(
-    disk: DiskHealthReport, config: dict[str, object],
-    active_heavy: int, docker_stats: bool,
-) -> ResourceBudget:
+def resource_limits(config: dict[str, object]) -> dict[str, int]:
     settings = config.get("resource_budget", {})
     defaults = {"max_heavy": 2, "jobs_per_build": 4, "reserve_gib": 4, "heavy_gib": 4}
     if not isinstance(settings, dict) or settings.keys() - defaults.keys():
@@ -107,6 +104,14 @@ def audit_resources(
     for name, value in limits.items():
         if type(value) is not int or value < 1:
             raise ValueError(f"resource_budget.{name} must be a positive integer")
+    return limits
+
+
+def audit_resources(
+    disk: DiskHealthReport, config: dict[str, object],
+    active_heavy: int, docker_stats: bool,
+) -> ResourceBudget:
+    limits = resource_limits(config)
     if type(active_heavy) is not int or active_heavy < 0:
         raise ValueError("active_heavy must be a non-negative integer")
     if not math.isfinite(disk.min_free_gb) or disk.min_free_gb < 0:
@@ -122,10 +127,15 @@ def audit_resources(
     slots = max(0, report.max_heavy - active_heavy)
     if not slots:
         report.reasons.append("Heavy work already reserved up to the concurrency limit")
+    if disk.cache_pool:
+        free_slots = sum(slot.state == "available" for slot in disk.cache_slots)
+        if free_slots < slots:
+            report.reasons.append(f"Only {free_slots} external build cache slots available")
+            slots = free_slots
     if disk.errors or disk.low_space:
         report.reasons.extend(disk.errors)
         if disk.low_space:
-            report.reasons.append(f"Workspace or worktree below {disk.min_free_gb:g} GiB free")
+            report.reasons.append(f"Workspace, worktree or cache below {disk.min_free_gb:g} GiB free")
         slots = 0
 
     try:

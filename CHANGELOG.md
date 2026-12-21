@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-21
+
+- Reuse external build outputs across worktrees with exclusive slots. Releasing a slot keeps the build output for the next worker.
+- Gate 1 reports cache sizes even on healthy disks, flags orphaned leases and defers builds when the pool is full or its volume is low on space.
+- For copy installs, rerun the installer and start a new coordinator chat. Set `MAG_CACHE_ROOT` or pass `--cache-root` to enable the pool. Existing unmanaged directories are left alone.
+
 ## [0.4.0] - 2026-12-18
 
 - Gate 1 now tells you how many more builds your machine can take and how many parallel jobs to give each one. Pass `--active-heavy N` to account for work already running or promised.
@@ -45,6 +51,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.5.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.5.0
 [0.4.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.4.0
 [0.3.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.1
 [0.3.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.0

@@ -18,10 +18,10 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.4.0, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.5.0, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.4.0-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.5.0-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -208,6 +208,39 @@ Docker totals help explain a busy machine. They aren't subtracted again
 because the host already accounts for that work. For automation, read
 `resource_budget.new_heavy`, `resource_budget.jobs_per_build` and
 `resource_budget.reasons` from `--json`. A zero budget isn't a failed PR.
+
+### Reuse external build outputs
+
+Removing a Git worktree does not remove an external Cargo target. Use one
+existing, private, non-linked directory outside the checkouts on the build
+volume (for example `D:\governor-cache` on Windows). Give every coordinator
+the same absolute `MAG_CACHE_ROOT` or pass `--cache-root` explicitly. The
+repository cannot choose the root. Each Git common directory gets its own
+pool with `resource_budget.max_heavy` slots (default two, supported 1-128).
+This bounds directory count, not bytes. Only reuse outputs across trusted,
+compatible builds. Keep runtime binaries and evidence outside the pool.
+
+From the installed skill's scripts directory, with the root in the environment:
+
+```sh
+python audit_governance.py --repo "$main" --active-heavy 0
+# Only after admission, using the actual current reservation count above:
+python build_cache.py --repo "$main" claim "$worktree" --worker worker-a
+# Use the JSON path for this job only, e.g. CARGO_TARGET_DIR="$path" cargo check
+# After confirming all consumers have stopped, use the returned slot and lease:
+python build_cache.py --repo "$main" release "$slot" "$lease" --confirmed-idle
+python audit_governance.py --repo "$main"
+```
+
+The audit never creates or releases leases. It measures managed slots even
+on healthy disks; logical bytes can count hard links more than once and are
+not reclaimable space. Scans stop at 50,000 entries per output and flag
+truncation, inaccessible paths and skipped links. Without a root only local
+caches are scanned. Legacy directories outside this repository's pool are
+not adopted or deleted. Reconcile these separately with worker history.
+An orphaned lease still occupies its slot. Investigate incomplete leases
+manually; never steal one. Release removes only the matching ownership
+record, not the output. Lowering the limit leaves excess idle slots retired.
 
 ### How Gate 4 handles large files
 

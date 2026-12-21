@@ -62,6 +62,11 @@ def verify(dist: Path, version: str, tag: str | None) -> None:
                 raise ValueError(f"installed {installed} differs from source")
         audit = [python, "-I", target / skill / "scripts/audit_governance.py",
                  "--repo", ROOT, "--skip-forge"]
+        pool = work.resolve()
+        helper = [python, "-I", target / skill / "scripts/build_cache.py",
+                  "--repo", ROOT, "--cache-root", pool]
+        subprocess.run([*helper, "claim", "--help"], cwd=work, check=True)
+        audit.extend(["--cache-root", pool])
         subprocess.run(audit, cwd=work, check=True)
         # Full reservations must prevent another build even on an idle CI runner.
         output = subprocess.check_output(
@@ -75,6 +80,8 @@ def verify(dist: Path, version: str, tag: str | None) -> None:
             [*audit, "--min-free-gb", "1000000", "--json"], cwd=work, text=True
         )
         report = json.loads(output)
+        if len(report["disk_health"]["cache_slots"]) != 2:
+            raise ValueError("installed auditor did not inventory the two external slots")
         if not report["disk_health"]["low_space"] or report["resource_budget"]["new_heavy"]:
             raise ValueError("installed governor did not defer builds on low disk")
         subprocess.run([installer, "--target", target, "--uninstall"], cwd=work, check=True)
