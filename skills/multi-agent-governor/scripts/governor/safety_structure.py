@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 import fnmatch
-import os
 from pathlib import Path
 import re
 import shutil
 
+from .cache_pool import footprint
 from .git_ops import batch_read_git_files, run_git
 from .models import DiskHealthReport, StructureReport
 
@@ -321,32 +321,6 @@ def audit_structure(
     return report
 
 
-def _dir_size_gb(path: Path, max_entries: int = 50000) -> float:
-    total = 0
-    count = 0
-    stack = [path]
-    while stack and count < max_entries:
-        cur = stack.pop()
-        try:
-            with os.scandir(cur) as it:
-                for entry in it:
-                    count += 1
-                    if count >= max_entries:
-                        break
-                    try:
-                        if entry.is_symlink():
-                            continue
-                        if entry.is_dir():
-                            stack.append(Path(entry.path))
-                        else:
-                            total += entry.stat().st_size
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return round(total / (1024**3), 2)
-
-
 def audit_disk_health(
     repo: Path, worktree_paths: list[Path], min_free_gb: float = 25.0
 ) -> DiskHealthReport:
@@ -361,12 +335,14 @@ def audit_disk_health(
         if wt == repo:
             report.free_gb = round(free, 2)
         report.low_space |= free < min_free_gb
-        if free < min_free_gb * 2:
-            wt_total = 0.0
-            for dname in BUILD_CACHE_DIRS:
-                cand = wt / dname
-                if not cand.is_symlink() and cand.is_dir():
-                    wt_total += _dir_size_gb(cand)
-            if wt_total >= 0.5:
-                report.worktree_cache_gb[wt.name] = round(wt_total, 2)
+        total = 0
+        for dname in BUILD_CACHE_DIRS:
+            cand = wt / dname
+            if cand.is_dir():
+                size, partial = footprint(cand)
+                total += size
+                if partial:
+                    report.partial_scans.append(str(cand))
+        if total:
+            report.worktree_cache_gb[str(wt)] = round(total / 1024**3, 2)
     return report

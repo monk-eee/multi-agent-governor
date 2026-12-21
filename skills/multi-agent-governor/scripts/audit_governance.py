@@ -16,6 +16,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -24,6 +25,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from governor.cache_pool import audit_pool
 from governor.ci_evidence import audit_ci_evidence
 from governor.docs_adr import audit_docs_and_adrs
 from governor.extensions import audit_conformance, load_repo_config, run_extra_checks, run_tallies
@@ -39,7 +41,7 @@ from governor.git_ops import (
 )
 from governor.models import AuditReport, WorktreeReport
 from governor.render import print_text
-from governor.resources import audit_resources
+from governor.resources import audit_resources, resource_limits
 from governor.safety_structure import (
     audit_disk_health,
     audit_structure,
@@ -72,6 +74,7 @@ def run_audit(
     large_file_growth_lines: int | None = None,
     active_heavy: int = 0,
     docker_stats: bool = False,
+    cache_root: Path | None = None,
 ) -> AuditReport:
     config = load_repo_config(repo)
     effective_base = base or str(config.get("base", "main"))
@@ -153,6 +156,9 @@ def run_audit(
         repo, effective_base, compare_ref, local_base_behind, raw_worktrees, report.worktrees
     )
     report.disk_health = audit_disk_health(repo, live_wt_paths, min_free_gb=effective_min_free_gb)
+    if cache_root is not None:
+        live = {Path(w.path).resolve(): w.branch for w in report.worktrees}
+        audit_pool(report.disk_health, repo, cache_root, live, resource_limits(config)["max_heavy"])
     report.resource_budget = audit_resources(report.disk_health, config, active_heavy, docker_stats)
     report.maintenance = audit_maintenance(repo, report.git_hygiene.remote_host, compare_ref, skip_forge)
     report.ci_health = audit_ci_health(
@@ -225,6 +231,8 @@ def main() -> int:
                         help="Heavy jobs running or reserved on this host (default: 0)")
     parser.add_argument("--docker-stats", action="store_true",
                         help="Include aggregate stats from the local Docker socket only")
+    parser.add_argument("--cache-root", type=Path, default=os.getenv("MAG_CACHE_ROOT"),
+                        help="Host-owned external output pool parent (default: MAG_CACHE_ROOT)")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
     if args.active_heavy < 0:
@@ -243,6 +251,7 @@ def main() -> int:
         min_free_gb=args.min_free_gb,
         active_heavy=args.active_heavy,
         docker_stats=args.docker_stats,
+        cache_root=args.cache_root,
     )
     if args.json:
         print(json.dumps(asdict(report), indent=2))

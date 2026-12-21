@@ -25,6 +25,18 @@ class WorktreeReport:
 
 
 @dataclass
+class CacheSlot:
+    path: str
+    state: str
+    bytes: int
+    partial: bool
+    worktree: str = ""
+    branch: str = ""
+    lease: str = ""
+    worker: str = ""
+
+
+@dataclass
 class DiskHealthReport:
     checked_path: str = ""
     free_gb: float = 0.0
@@ -32,6 +44,9 @@ class DiskHealthReport:
     low_space: bool = False
     worktree_cache_gb: dict[str, float] = field(default_factory=dict)
     disk_free_gib: dict[str, float] = field(default_factory=dict)
+    cache_pool: str = ""
+    cache_slots: list[CacheSlot] = field(default_factory=list)
+    partial_scans: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 

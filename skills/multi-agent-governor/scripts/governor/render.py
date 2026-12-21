@@ -68,7 +68,18 @@ def print_text(report: AuditReport) -> None:
     workspace = f"{dh.free_gb:.2f} GB" if dh.checked_path in dh.disk_free_gib else "unknown"
     print(f"  workspace disk free: {workspace} (min threshold: {dh.min_free_gb:.1f} GB){disk_flag}")
     for wt_name, gb in sorted(dh.worktree_cache_gb.items(), key=lambda kv: -kv[1]):
-        print(f"    - build cache in {wt_name}: {gb:.2f} GB")
+        print(f"    - build cache in {wt_name}: {gb:.2f} GiB")
+    if dh.cache_pool:
+        total = sum(slot.bytes for slot in dh.cache_slots)
+        print(f"  external cache pool: {dh.cache_pool} ({total / 1024**3:.2f} GiB logical)")
+        for slot in dh.cache_slots:
+            print(f"    - {slot.state}: {slot.path} ({slot.bytes / 1024**3:.2f} GiB)")
+            if slot.lease:
+                print(f"      {slot.worker}: {slot.branch} at {slot.worktree}; lease {slot.lease}")
+    else:
+        print("  external caches not audited; specify --cache-root or MAG_CACHE_ROOT")
+    for path in dh.partial_scans:
+        print(f"  Partial scan (lower bound): {path}")
 
     budget = report.resource_budget
     print("\n=== Gate 1: Host resource budget (advisory) ===")
@@ -76,7 +87,7 @@ def print_text(report: AuditReport) -> None:
           f"available memory: {budget.available_gib} GiB ({budget.memory_pressure})")
     for path, free in dh.disk_free_gib.items():
         if path != dh.checked_path:
-            print(f"  worktree disk free: {free:.2f} GiB at {path}")
+            print(f"  disk free: {free:.2f} GiB at {path}")
     if budget.containers is not None:
         print(f"  local Docker: {budget.containers} containers, "
               f"{budget.docker_cpu_percent}% CPU, {budget.docker_memory_gib} GiB used")

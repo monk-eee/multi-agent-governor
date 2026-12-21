@@ -19,6 +19,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(REPO_ROOT))
 
 import audit_governance  # noqa: E402
+import build_cache  # noqa: E402
+from governor.cache_pool import footprint, pool_path  # noqa: E402
 from governor.ci_evidence import audit_ci_evidence  # noqa: E402
 from governor.docs_adr import audit_docs_and_adrs, audit_readme_badges  # noqa: E402
 from governor.forge import audit_ci_health, audit_maintenance, classify_dependency_pr  # noqa: E402
@@ -452,6 +454,89 @@ class MultiAgentGovernorTests(unittest.TestCase):
             self.assertIn("--skip-forge", offline.note)
             self.assertEqual(unsupported.status, "unverified")
             self.assertIn("azure-devops", unsupported.note)
+
+    def test_external_cache_ownership_survives_worktree_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = _init_repo(root / "repo")
+            worker = root / "worker"
+            _git(repo, "worktree", "add", "-b", "worker", str(worker))
+            (repo / ".github").mkdir()
+            (repo / ".github" / "governor.json").write_text(
+                '{"min_free_gb":0,"resource_budget":{"max_heavy":1}}', encoding="utf-8"
+            )
+            audit = lambda: audit_governance.run_audit(repo, skip_forge=True, cache_root=root)
+            self.assertEqual(audit().disk_health.cache_slots[0].state, "available")
+            self.assertFalse(pool_path(repo, root).exists())
+            owner = build_cache.claim(repo, root, worker, "alpha")
+            cached = Path(owner["path"]) / "artifact"
+            cached.write_bytes(b"build")
+            self.assertEqual(pool_path(worker, root), pool_path(repo, root))
+            with self.assertRaisesRegex(ValueError, "already has"):
+                build_cache.claim(repo, root, worker, "beta")
+            _git(repo, "worktree", "remove", str(worker))
+            report = audit()
+            slot = asdict(report)["disk_health"]["cache_slots"][0]
+            self.assertEqual((slot["state"], slot["bytes"], slot["branch"]), ("orphaned", 5, "worker"))
+            self.assertEqual(report.resource_budget.new_heavy, 0)
+            with patch("sys.stdout", new_callable=StringIO) as text:
+                audit_governance.print_text(report)
+                self.assertIn("orphaned", text.getvalue())
+            with self.assertRaisesRegex(ValueError, "No available"):
+                build_cache.claim(repo, root, repo, "beta")
+            build_cache.release(repo, root, owner["slot"], owner["lease"])
+            replacement = build_cache.claim(repo, root, repo, "beta")
+            self.assertEqual(owner["path"], replacement["path"])
+            with self.assertRaisesRegex(ValueError, "Lease changed"):
+                build_cache.release(repo, root, owner["slot"], owner["lease"])
+            self.assertEqual(cached.read_bytes(), b"build")
+            self.assertEqual(audit().disk_health.cache_slots[0].lease, replacement["lease"])
+
+    def test_incomplete_cache_lease_blocks_admission_and_scan_reports_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = _init_repo(root / "repo")
+            lease = pool_path(repo, root) / "slot-1" / "lease"
+            lease.mkdir(parents=True)
+            report = audit_governance.run_audit(repo, cache_root=root, skip_forge=True)
+            self.assertIn("Incomplete cache lease", report.disk_health.errors[0])
+            self.assertEqual(report.resource_budget.new_heavy, 0)
+            with self.assertRaisesRegex(ValueError, "Incomplete cache lease"):
+                build_cache.claim(repo, root, repo, "beta")
+            self.assertTrue(lease.is_dir())
+            self.assertEqual(footprint(root, max_entries=0), (0, True))
+            with self.assertRaisesRegex(ValueError, "Invalid cache slot"):
+                build_cache.release(repo, root, "../repo", "invalid")
+
+    def test_cache_claim_contention_and_low_external_volume(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = _init_repo(root / "repo")
+            lock = pool_path(repo, root) / "claiming"
+            lock.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "Concurrent"):
+                build_cache.claim(repo, root, repo, "beta")
+            lock.rmdir()
+            with patch("governor.cache_pool.shutil.disk_usage") as usage:
+                usage.return_value.free = 1024**3
+                with self.assertRaisesRegex(ValueError, "free-space threshold"):
+                    build_cache.claim(repo, root, repo, "beta")
+            self.assertEqual(list(lock.parent.iterdir()), [])
+
+    def test_cache_scan_does_not_follow_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = _init_repo(root / "repo")
+            pool = pool_path(repo, root)
+            pool.mkdir()
+            try:
+                (pool / "slot-1").symlink_to(repo, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            self.assertEqual(footprint(pool), (0, True))
+            with self.assertRaisesRegex(ValueError, "Not a private cache"):
+                build_cache.claim(repo, root, repo, "beta")
+            self.assertFalse((repo / "lease").exists())
 
     def test_disk_health_and_installer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
