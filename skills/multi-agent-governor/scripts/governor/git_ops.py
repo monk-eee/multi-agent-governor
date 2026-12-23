@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import subprocess
 
-from .models import GitHygieneReport, WorktreeReport
+from .models import BaseRefStatus, GitHygieneReport, WorktreeReport
 
 GH_REPO_RE = re.compile(r"github\.com[:/](?P<slug>[^/]+/[^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
 ADO_REPO_RE = re.compile(
@@ -103,6 +104,40 @@ def resolve_compare_ref(repo: Path, base: str) -> tuple[str, int]:
         if proc.returncode == 0 and proc.stdout.strip().isdigit():
             behind = int(proc.stdout.strip())
     return (remote_ref, behind)
+
+
+def check_base_ref(repo: Path, base: str, compare_ref: str, offline: bool) -> tuple[str, BaseRefStatus, str]:
+    """Return the compared SHA and whether it still matches the base branch on origin."""
+    local = run_git(repo, "rev-parse", "--verify", "--quiet", f"{compare_ref}^{{commit}}")
+    sha = local.stdout.strip()
+    if local.returncode != 0:
+        return ("", "missing", f"{compare_ref} does not exist locally")
+    if offline:
+        return (sha, "unverified", "remote lookup skipped via --skip-forge")
+    if run_git(repo, "remote", "get-url", "origin").returncode != 0:
+        return (sha, "unverified", "no origin remote")
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "ls-remote", "--exit-code", "origin", f"refs/heads/{base}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return (sha, "unverified", f"git ls-remote unavailable: {exc}")
+    if proc.returncode == 2:
+        return (sha, "unverified", f"origin has no {base} branch")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return (sha, "unverified", "git ls-remote could not read origin")
+    remote_sha = proc.stdout.split()[0]
+    if remote_sha == sha:
+        return (sha, "current", f"matches {base} on origin")
+    return (sha, "stale", f"origin has {base} at {remote_sha[:12]}; run git fetch origin --prune and audit again")
 
 
 def is_patch_equivalent(repo: Path, compare_ref: str, branch: str) -> bool:

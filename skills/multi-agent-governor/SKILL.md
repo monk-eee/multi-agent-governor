@@ -30,6 +30,37 @@ Keep this skill's **core** stable and project-agnostic (the 7 gates + steering d
 - **`.github/governor.md`** (optional qualitative rules):
   - Project-specific review invariants, domain boundaries, or merge-order constraints read by the governor on Cycle #1.
 
+## Base Sync: Before Work Starts or Resumes
+
+A worker must build on the latest `origin/<base>` before its first edit. This applies when it starts a task, resumes after a pause or a handoff, pivots, or continues after any PR merges. Local `<base>` can be out of date, so never branch from it or compare against it.
+
+**New work** gets a new branch from the remote base:
+
+```bash
+git fetch origin --prune
+git worktree add --no-track -b <branch> <path> origin/<base>
+```
+
+If the worker's previous PR has merged, that branch is finished. Start a new one the same way, even in the same session; a squash merge makes the old commits look unmerged.
+
+**Resumed work** is synced by its owner, inside its own worktree. The coordinator sends the request and never runs these commands in a worker's worktree. Put this at the top of the message, with the names filled in:
+
+```text
+Before you edit anything, sync <branch> with origin/<base>:
+1. Run git status. Commit your own unfinished work. Do not stash, reset or discard anything.
+2. git fetch origin --prune
+3. git rev-list --left-right --count origin/<base>...HEAD   (first number = commits behind)
+4. If behind and you have no commits of your own: git merge --ff-only origin/<base>
+   If behind and you have commits: git merge --no-edit origin/<base>
+5. If a conflict is in files you own, resolve it. Otherwise run git merge --abort, stop and tell me which files.
+6. Rerun the count and the tests for the files you own.
+Reply with: branch, HEAD, origin/<base> commit, commits behind, test result. Then start.
+```
+
+Use a rebase instead only if the repository requires it and the branch has not been pushed. Never force-push to sync. If the fetch fails, the worker reports it and waits rather than starting on an old base.
+
+Do not interrupt a worker mid-task just because `<base>` moved. Queue the sync for its next stopping point, and require it before the final checks on its PR.
+
 ## Cycle Workflow
 
 Run these steps only for an authorized governance cycle (initial check and each `"next cycle"` follow-up), not for a request to improve the local skill:
@@ -37,14 +68,15 @@ Run these steps only for an authorized governance cycle (initial check and each 
 1. **Discover active sessions, repo extensions, and worktrees**
    - Call `list_sessions` for the target workspace and `get_session_context(detail="digest", transcriptLimit=2)` on each active peer session.
    - Count heavy operations running or already promised on the same host from authorized session evidence and prior reservations. Pass that count as `--active-heavy N` to the audit below. Count builds, linkers, image builds, container stack bring-up and full integration suites, not worktrees or idle agents. Never inspect unrelated sessions. If reservations cannot be reconciled, defer new heavy starts until clarified. Add `--docker-stats` only on explicit opt-in for local Docker visibility.
+   - Fetch before auditing, every cycle: `git -C <repo-root> fetch origin --prune`. Linked worktrees share these refs, so one fetch covers every worker. It updates remote-tracking refs only, never a branch or working file, so it is allowed in audit-only cycles. The auditor never fetches; it compares `origin/<base>` with the remote and reports `git_hygiene.base_ref_status`. On `stale`, fetch and rerun before using any behind count. On `missing` or `unverified`, report drift as Watch, never as up to date.
    - If `<repo-root>/.github/governor.md` exists, read it once to load repo-specific review rules.
    - Run the deterministic governance script (read-only) from the skill folder using `uv run` (macOS/Linux) or the active virtualenv's Python (`python` / `python3`):
      ```bash
-     uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count>
+     uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count> --cycle-report
      ```
      Fallback when `uv` is unavailable:
      ```bash
-     python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count>
+     python ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo <repo-root> --base main --active-heavy <count> --cycle-report
      ```
      Use `--skip-forge` when running offline. The script automatically loads `<repo-root>/.github/governor.json` when present and runs its declared `extra_checks`, `tallies`, and `duplication_probes`.
 
@@ -56,6 +88,7 @@ Run these steps only for an authorized governance cycle (initial check and each 
    - Assign shared files such as release guides and ADR indexes to one owner at a time. Serialize their handoff; do not describe branches touching the same file as zero-overlap just because they edit different paragraphs.
    - **Git hygiene (GitHub & Azure DevOps):**
      - Check whether local `<base>` is behind `origin/<base>`.
+     - Check each worker's `behind_base`. A worker that started or resumed since the last cycle and is still behind skipped the [base sync](#base-sync-before-work-starts-or-resumes): report Watch and send the sync request before giving it more work.
      - Verify every unmerged local/remote branch either has an active PR/worktree or is flagged for PR creation or retirement.
      - After any PR merges (GitHub or ADO), instruct the owning worker — or run post-merge cleanup on the main checkout once no worker owns that branch — to:
        1. Fast-forward `<base>` (`git fetch origin --prune` and `git pull --ff-only origin <base>`).
@@ -129,13 +162,14 @@ Run these steps only for an authorized governance cycle (initial check and each 
    - Apply this step to **all eligible PRs**, not just dependency updates. With standing merge authority, `next cycle` means audit **and execute**, not merely recommend a merge order. If authority is absent, request the specific missing action permission once; do not treat green checks as permission.
    - After reviewing all seven gates, merge eligible PRs in the declared prerequisite order. Inspect the current diff and PR body; require a non-draft PR, satisfied reviews and repository policies, successful required checks and configured evidence for the current head, and a clean merge result against the current base. Pending, skipped, missing, stale, or unavailable required proof is not green. Do not bypass protections, dismiss reviews, or force-push to manufacture eligibility.
    - Use the forge's normal merge operation and repository merge strategy, guarding the reviewed head SHA where supported. Verify the PR is actually merged; an accepted auto-merge request or a queued merge is still pending. If a merge queue is required, use it and track the result.
-   - After each confirmed merge, refresh base/head/check state before considering the next PR. Arrange any needed branch update with its owner within existing push/dispatch authority, then wait for fresh CI and re-audit the changed head. Perform Gate 1 cleanup only with hygiene authority and after confirming the branch/worktree is clean, merged, and no longer owned by an active worker; never force removal.
+   - After each confirmed merge, fetch, then refresh base/head/check state before considering the next PR. Every other worker is now behind: queue a base sync for its next stopping point. Arrange any needed branch update with its owner within existing push/dispatch authority, then wait for fresh CI and re-audit the changed head. Perform Gate 1 cleanup only with hygiene authority and after confirming the branch/worktree is clean, merged, and no longer owned by an active worker; never force removal.
    - Do not let one blocked PR stall unrelated, independently eligible PRs. For every unmerged candidate, report the exact blocker and next action: prerequisite PR, failed/pending check, missing review, conflict, unavailable tool, or missing permission. If an attempted action fails, report the failure rather than falling back silently to recommendations.
    - Do not end an execution cycle with an authorized, eligible PR merely listed as "ready to merge." Either execute and verify the merge, or name the concrete reason it could not be completed.
 
 10. **Continuous Utilization & Steering**
    - Allocate at most `new_heavy` starts once per snapshot, oldest eligible prerequisite first. Record each reservation before queueing: worker, operation and numeric job cap. Include the cap in the assignment (`cargo build -j N`, `dotnet build -m:N`, or equivalent); never send `0` as a job limit. Serialize unbounded suites and container bring-up; require no other heavy reservations and defer other starts until complete. Do not queue automatic heavy follow-ons. Reconcile completion/cancellation, release each reservation once, and resample before the next batch. Carry outstanding reservations and deferred work into the handoff. Under pressure pivot to review, planning or small edits within scope; never waive verification.
    - **Keep workers utilized within approved scope:** if a worker finishes, hits a blocked/deferred scope, or waits on another branch, pivot it onto an already authorized zero-overlap track. If none exists, report the blocker and propose work; never invent authority, widen an allowlist, or launch work in another repository just to keep workers busy.
+   - Start every message that assigns, resumes or pivots work with the [base sync](#base-sync-before-work-starts-or-resumes) request. Do not count the worker as started until it replies with its synced commit and `behind 0`.
    - Use existing standing cycle-dispatch authority before sending messages to peer agents (`send_message`); ask only when that action is not already authorized.
    - Prefer `delivery: "queue"` over `delivery: "steer"`. Reserve `steer` for imminent file collisions, destructive mistakes, or hard contract violations.
    - Always inspect `messagesSentByMe` from `get_session_context` before queueing; use `operation: "replace"` or `"cancel"` if a prior pending message is stale or superseded.
@@ -143,30 +177,56 @@ Run these steps only for an authorized governance cycle (initial check and each 
 
 ## Output Format
 
-Present every cycle concisely using this structure:
+Post the same report after **every** cycle, including the first one, bare `next cycle` follow-ups, quiet cycles, and cycles where the only news is one PR. Never replace it with prose, a shorter table or a layout of your own.
+
+1. Run the audit with `--cycle-report` in this turn. It ends with the layout below, with the audited facts already filled in. Never rebuild the report from memory or copy the previous cycle's numbers.
+2. Replace every `{{...}}`. Keep every heading, column, row and label in the order given. Write `None`, `Nothing` or `Not checked` instead of dropping a section.
+3. In the Agents table, name the session for each branch. Add a row for each active session without a branch, using `-` where a cell does not apply. Write `No session` for a branch nobody owns.
+4. Give each gate one result. **Pass:** checked, nothing to do. **Watch:** needs attention, or could not be checked. **Fail:** blocks a merge or a completion claim. Append findings from your own review to the Evidence cell without removing the audited facts.
+5. If your actions changed something after the audit, update the affected cells and say so under Actions taken. Report only verified results as done.
+6. Post the report as the reply itself. Extra detail the user needs goes after section 5. Writing-style skills may change the wording inside a cell, never the layout.
+
+If the script cannot run, use this layout by hand and mark unverified gates `Watch` with `Not checked` and the reason:
 
 ```markdown
-### Audit & Coordination Cycle #N
+## Cycle report: {{repository}}
 
-#### 1. Agent Status & Isolation: <Green | Yellow | Red>
-| Agent | Status | Branch / Worktree | Latest progress |
-| --- | --- | --- | --- |
+**Checked:** {{local time}} against {{base ref}} at {{commit}} ({{current, stale, missing or unverified}}: {{reason}})
 
-#### 2. Seven-Gate Scorecard
-- **1. Isolation, Merge, Git & Disk Hygiene:** <Pass | Watch | Fail> — <overlap, merge-tree, rebase drift, cleanup, free disk, CPU demand, memory headroom, optional Docker totals, reservations, new slots x jobs, deferred work/recheck>
-- **2. Conformance & Evidence:** <Pass | Watch | Fail> — <manifest/plan counts, over-claim check>
-- **3. Anti-Fossilization:** <Pass | Watch | Fail> — <unverified debt, missing plan links>
-- **4. Complexity, Structure & Safety:** <Pass | Watch | Fail> — <safety scan, large-file ceiling/growth, duplication signals, dependency diffs>
-- **5. Maintenance (Dependabot & Issues):** <Pass | Watch | Fail> — <open bot PRs & actions, open issues>
-- **6. Doc & ADR Housekeeping:** <Pass | Watch | Fail> — <ADR statuses/index/dependencies, PR checklist, links, release notes/pins; identify unverified qualitative checks>
-- **7. CI Health & Badge Hygiene:** <Pass | Watch | Fail> — <latest base push, active/base/scheduled failures, recurring flakes, README badge warnings>
-- **Project Extensions & Tallies:** <omit if none, or summarize `.github/governor.json` checks/tallies>
+**Summary:** {{one or two sentences: what changed since the last cycle and what matters now}}
 
-#### 3. Findings, Utilization & Recommended Merge Order
-- <Concrete file/branch/PR/issue/doc/CI findings, worker pivot plan, and merge order>
+### 1. Agents
 
-#### 4. Steering & Maintenance Actions Taken
-- **Authority:** <audit-only or active repository/action scope; identify missing permission without reactivating an existing grant>
-- **Merges:** <PRs verified merged, queued/pending PRs, and an exact blocker plus next action for every remaining candidate>
-- **Other actions:** <exact steer/queue/replace/cancel, maintenance, CI rerun, branch update, or verified Git cleanup results; distinguish attempted from completed>
+| Agent | Branch | Status | Against base | Current work | Next step |
+| --- | --- | --- | --- | --- | --- |
+| {{agent}} | {{branch}} | {{Working, Blocked, Idle or Done}} | {{Up to date, or commits behind}} | {{current work}} | {{next step}} |
+
+### 2. Gates
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| 1. Worktrees | {{Pass, Watch or Fail}} | {{overlaps, conflicts, drift, cleanup, disk, build slots}} |
+| 2. Conformance | {{Pass, Watch or Fail}} | {{manifest counts, required CI evidence}} |
+| 3. Assumptions | {{Pass, Watch or Fail}} | {{unverified ADRs, untracked differences}} |
+| 4. Code changes | {{Pass, Watch or Fail}} | {{safety hits, large files, duplication, dependencies}} |
+| 5. Maintenance | {{Pass, Watch or Fail}} | {{dependency PRs, open issues}} |
+| 6. Documentation | {{Pass, Watch or Fail}} | {{ADRs, links, release claims, PR checklists}} |
+| 7. CI | {{Pass, Watch or Fail}} | {{latest base push, failures, flakes, badges}} |
+| Project checks | {{Pass, Watch or Fail}} | {{extra checks and tallies, or None configured}} |
+
+### 3. Merges
+
+| PR | Result | Blocker or next step |
+| --- | --- | --- |
+| {{every open or newly merged PR, or None}} | {{Merged, Queued, Blocked or Not authorized}} | {{blocker or next step}} |
+
+### 4. Actions taken
+
+- **Authority:** {{audit only, or the repository and actions covered}}
+- **Base sync:** {{branches confirmed current, sync requests sent, or None}}
+- **Other:** {{dispatches, cleanup and reruns with verified results, or None}}
+
+### 5. Needs you
+
+- {{decision or permission needed from the user, or Nothing}}
 ```
