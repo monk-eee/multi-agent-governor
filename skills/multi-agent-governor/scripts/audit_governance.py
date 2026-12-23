@@ -27,12 +27,14 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from governor.cache_pool import audit_pool
 from governor.ci_evidence import audit_ci_evidence
+from governor.cycle_report import print_cycle_report
 from governor.docs_adr import audit_docs_and_adrs
 from governor.extensions import audit_conformance, load_repo_config, run_extra_checks, run_tallies
 from governor.forge import audit_ci_health, audit_maintenance
 from governor.git_ops import (
     audit_git_hygiene,
     branch_changed_files,
+    check_base_ref,
     dirty_files,
     divergence,
     dry_run_merge,
@@ -155,6 +157,10 @@ def run_audit(
     report.git_hygiene = audit_git_hygiene(
         repo, effective_base, compare_ref, local_base_behind, raw_worktrees, report.worktrees
     )
+    hygiene = report.git_hygiene
+    hygiene.compare_sha, hygiene.base_ref_status, hygiene.base_ref_note = check_base_ref(
+        repo, effective_base, compare_ref, skip_forge
+    )
     report.disk_health = audit_disk_health(repo, live_wt_paths, min_free_gb=effective_min_free_gb)
     if cache_root is not None:
         live = {Path(w.path).resolve(): w.branch for w in report.worktrees}
@@ -219,7 +225,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-forge",
         action="store_true",
-        help="Skip remote forge (GitHub/ADO) Dependabot PR, open-issue, and CI run/evidence lookup",
+        help="Skip remote lookups: base branch freshness, dependency PRs, open issues, and CI runs/evidence",
     )
     parser.add_argument(
         "--ci-runs",
@@ -233,7 +239,10 @@ def main() -> int:
                         help="Include aggregate stats from the local Docker socket only")
     parser.add_argument("--cache-root", type=Path, default=os.getenv("MAG_CACHE_ROOT"),
                         help="Host-owned external output pool parent (default: MAG_CACHE_ROOT)")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="Emit JSON output")
+    output.add_argument("--cycle-report", action="store_true",
+                        help="After the audit, print the coordinator's Markdown report to complete")
     args = parser.parse_args()
     if args.active_heavy < 0:
         parser.error("--active-heavy must be non-negative")
@@ -257,6 +266,8 @@ def main() -> int:
         print(json.dumps(asdict(report), indent=2))
     else:
         print_text(report)
+        if args.cycle_report:
+            print_cycle_report(report)
     return 0
 
 

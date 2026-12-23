@@ -4,7 +4,7 @@ Start with [onboarding](ONBOARDING.md) and get a passing local run using [DEVELO
 
 ## From change to pull request
 
-1. Branch from `main`. Use a short name such as `fix/installer-notice`. Keep unrelated changes out of the branch.
+1. Run `git fetch origin` and branch from `origin/main`. Use a short name such as `fix/installer-notice`. Keep unrelated changes out of the branch.
 2. Add a regression test that fails for the original behavior. Prefer a disposable repository or `--target` over a mock when the observable behavior is a Git operation or an installed file.
 3. Run the tests and `pre-commit run --all-files` from the [developer guide](DEVELOPER.md). If the distribution changes, build it and test the wheel outside the checkout.
 4. Update the user-facing docs or [changelog](CHANGELOG.md) if behavior changed. Link a relevant [decision record](docs/adr.d/README.md) for design changes; a typo does not need an ADR.

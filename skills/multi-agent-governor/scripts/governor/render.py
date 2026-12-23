@@ -11,6 +11,7 @@ def print_text(report: AuditReport) -> None:
         f"=== Governance Audit: {report.repo} "
         f"(base: {report.base}, compare: {gh.compare_ref}, host: {gh.remote_host}) ==="
     )
+    print(f"  {gh.compare_ref} @ {gh.compare_sha[:12] or 'unknown'}: {gh.base_ref_status.upper()} ({gh.base_ref_note})")
     for wt in report.worktrees:
         merge_str = (
             "n/a"

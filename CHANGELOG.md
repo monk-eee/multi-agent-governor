@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Every `next cycle` now gets the same report: agents, gates, merges, actions taken, and what needs you. The new `--cycle-report` option prints it with the audited facts filled in, so the layout no longer depends on what the coordinator remembers.
+- Workers now sync with `origin/<base>` before they start or resume, and confirm it before editing. The coordinator fetches before every audit.
+- The audit warns when your last-fetched base branch is out of date instead of reporting workers as up to date. This adds a read-only `git ls-remote` lookup, which `--skip-forge` turns off. In JSON, see `git_hygiene.base_ref_status`.
+- For copy installs, rerun the installer and start a new coordinator chat.
+
 ## [0.5.0] - 2026-12-21
 
 - Reuse external build outputs across worktrees with exclusive slots. Releasing a slot keeps the build output for the next worker.

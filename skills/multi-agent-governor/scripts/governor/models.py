@@ -88,10 +88,16 @@ class TallyReport:
     by_category: dict[str, int]
 
 
+BaseRefStatus = Literal["current", "stale", "missing", "unverified"]
+
+
 @dataclass
 class GitHygieneReport:
     remote_host: str = "unknown"
     compare_ref: str = "main"
+    compare_sha: str = ""
+    base_ref_status: BaseRefStatus = "unverified"
+    base_ref_note: str = ""
     local_base_behind_remote: int = 0
     merged_local_branches: list[str] = field(default_factory=list)
     merged_remote_branches: list[str] = field(default_factory=list)

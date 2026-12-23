@@ -44,8 +44,9 @@ You can run the audit on one checkout without Copilot. To coordinate multiple wo
 1. Give each worker a task and a named branch in a separate Git worktree **from the same clone**. For example, from the checkout you'll use for the coordinator:
 
    ```sh
-   git worktree add -b docs/guide ../worker-docs main
-   git worktree add -b fix/installer ../worker-installer main
+   git fetch origin
+   git worktree add --no-track -b docs/guide ../worker-docs origin/main
+   git worktree add --no-track -b fix/installer ../worker-installer origin/main
    git worktree list
    ```
 
@@ -64,11 +65,19 @@ uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo
 
 No GitHub or Azure DevOps login is needed for the local checks. To include PRs, issues, and CI, leave out `--skip-forge` and sign in with `gh` for GitHub or `az` with the Azure DevOps extension. Your account needs read access to that data. Add `--json` for machine-readable output.
 
-The base branch defaults to `main`. Use `--base develop`, for example, if that's where you merge. The audit doesn't fetch: it uses the last-fetched `origin/<base>` if available, otherwise the local base branch.
+The base branch defaults to `main`. Use `--base develop`, for example, if that's where you merge. The audit doesn't fetch: it uses the last-fetched `origin/<base>` if available, otherwise the local base branch. Run `git fetch origin` first, or the number of commits each worker is behind can be wrong. Versions after v0.5.0 check this for you and warn if the base branch has moved.
 
 The **overlap check** sees saved, uncommitted edits; workers don't have to commit or push first. The **merge check** compares each worker's committed branch with the base. A clean result doesn't tell you whether two workers' branches will merge with each other or whether their code passes tests.
 
-In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again.
+In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again. In versions after v0.5.0, the reply always has the same five sections: agents, gates, merges, actions taken, and what needs you. To see that layout yourself, add `--cycle-report` to the command.
+
+### Keep workers on the latest base
+
+A worker that starts from an old `main` can redo work that has already merged or run into conflicts later. The coordinator asks each worker to sync before it starts or resumes, but it can't do that for chats you start yourself. To cover those, add this to the `AGENTS.md` in your repository, changing `main` if you use another base branch:
+
+```markdown
+- Before you start or resume work, run `git fetch origin --prune`. Branch new work from `origin/main`, not local `main`. On an existing branch, commit your own work, then run `git merge origin/main` before editing. If the branch's PR has already merged, start a new branch. If you can't fetch or resolve a conflict, stop and say so.
+```
 
 ### Authorize ongoing coordination
 

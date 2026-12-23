@@ -22,9 +22,10 @@ import audit_governance  # noqa: E402
 import build_cache  # noqa: E402
 from governor.cache_pool import footprint, pool_path  # noqa: E402
 from governor.ci_evidence import audit_ci_evidence  # noqa: E402
+from governor.cycle_report import cycle_report  # noqa: E402
 from governor.docs_adr import audit_docs_and_adrs, audit_readme_badges  # noqa: E402
 from governor.forge import audit_ci_health, audit_maintenance, classify_dependency_pr  # noqa: E402
-from governor.git_ops import detect_remote_host, parse_ado_repo, parse_github_repo  # noqa: E402
+from governor.git_ops import check_base_ref, detect_remote_host, parse_ado_repo, parse_github_repo  # noqa: E402
 from governor.models import WorktreeReport  # noqa: E402
 from governor.safety_structure import audit_disk_health, scan_diff_safety  # noqa: E402
 import install as installer  # noqa: E402
@@ -118,6 +119,65 @@ class MultiAgentGovernorTests(unittest.TestCase):
             self.assertEqual(sorted(report.overlapping_any_files["src/a.rs"]), ["feat/one", "feat/two"])
             wt1_rep = next(w for w in report.worktrees if w.branch == "feat/one")
             self.assertTrue(wt1_rep.merge_clean)
+
+    def test_gate1_reports_stale_base_then_worker_drift_after_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upstream = _init_repo(root / "upstream")
+            repo = root / "repo"
+            _git(root, "clone", str(upstream), str(repo))
+            _git(repo, "worktree", "add", "--no-track", "-b", "feat/idle", str(root / "idle"), "origin/main")
+            _git(repo, "worktree", "add", "--no-track", "-b", "feat/dirty", str(root / "dirty"), "origin/main")
+            (root / "dirty" / "wip.txt").write_text("wip\n", encoding="utf-8")
+
+            status = lambda base="main", offline=False: check_base_ref(repo, base, f"origin/{base}", offline)[1]
+            self.assertEqual(status(), "current")
+            self.assertEqual(status(offline=True), "unverified")
+            self.assertEqual(status("missing-branch"), "missing")
+
+            (upstream / "README.md").write_text("# Moved on\n", encoding="utf-8")
+            _git(upstream, "commit", "-am", "advance main")
+            stale = audit_governance.run_audit(repo)
+            self.assertEqual(stale.git_hygiene.base_ref_status, "stale")
+            self.assertEqual({w.behind_base for w in stale.worktrees}, {0})
+            self.assertNotIn("Up to date", cycle_report(stale))
+
+            _git(repo, "fetch", "origin")
+            report = cycle_report(audit_governance.run_audit(repo))
+            self.assertIn("| 1 behind, sync first |", report)
+            self.assertIn("| 1 behind, commit then sync |", report)
+            self.assertIn("2 worker branches behind; local main 1 behind", report)
+
+    def test_cycle_report_layout_is_fixed_and_matches_the_skill(self) -> None:
+        def layout(text: str) -> list[str]:
+            lines = text.splitlines()
+            kept = [ln for i, ln in enumerate(lines) if ln.startswith("### ") or lines[i + 1:i + 2] == ["| --- | --- | --- |"]
+                    or ln.startswith("| Agent |")]
+            kept += [ln.split("|")[1].strip() for ln in lines if ln.startswith("|") and "{{Pass, Watch or Fail}}" in ln]
+            return kept + [ln.split(":**")[0] for ln in lines if ":**" in ln]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _init_repo(root / "repo")
+            quiet = cycle_report(audit_governance.run_audit(repo, skip_forge=True))
+            self.assertIn("| None | - | - | - | - | - |", quiet)
+            _git(repo, "worktree", "add", "--detach", str(root / "loose"))
+            for name in ("one", "two"):
+                wt = root / name
+                _git(repo, "worktree", "add", "-b", f"feat/{name}", str(wt))
+                (wt / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+            (repo / "README.md").write_text("# Edited on main\n", encoding="utf-8")
+            busy = cycle_report(audit_governance.run_audit(repo, skip_forge=True))
+            self.assertIn("1 overlapping file;", busy)
+            self.assertIn("in loose |", busy)
+            self.assertIn("| {{agent}} | main |", busy)
+            self.assertIn("Up to date (last fetch)", busy)
+
+        skill = (SCRIPTS_DIR.parent / "SKILL.md").read_text(encoding="utf-8")
+        template = skill.split("```markdown\n")[-1].split("```")[0]
+        self.assertEqual(len(layout(quiet)), 21)
+        self.assertEqual(layout(quiet), layout(busy))
+        self.assertEqual(layout(quiet), layout(template))
 
     def test_gate4_multilang_safety_scans(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,6 +452,8 @@ class MultiAgentGovernorTests(unittest.TestCase):
             real_run = subprocess.run
 
             def fake_run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+                if "ls-remote" in cmd:
+                    return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="offline fixture")
                 if cmd[0] == "git":
                     return real_run(cmd, **kwargs)
                 if cmd[:3] in (["gh", "pr", "list"], ["gh", "issue", "list"], ["gh", "run", "list"]):
