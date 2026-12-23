@@ -18,10 +18,10 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.5.0, run:
+The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.6.0, run:
 
 ```sh
-uvx --from ./multi_agent_governor-0.5.0-py3-none-any.whl multi-agent-governor-install
+uvx --from ./multi_agent_governor-0.6.0-py3-none-any.whl multi-agent-governor-install
 ```
 
 This copies the skill, agent, and license into `~/.copilot/`. Use `--target` to choose another directory or `--uninstall` to remove the installed files. The package isn't published to PyPI.
@@ -65,11 +65,11 @@ uv run ~/.copilot/skills/multi-agent-governor/scripts/audit_governance.py --repo
 
 No GitHub or Azure DevOps login is needed for the local checks. To include PRs, issues, and CI, leave out `--skip-forge` and sign in with `gh` for GitHub or `az` with the Azure DevOps extension. Your account needs read access to that data. Add `--json` for machine-readable output.
 
-The base branch defaults to `main`. Use `--base develop`, for example, if that's where you merge. The audit doesn't fetch: it uses the last-fetched `origin/<base>` if available, otherwise the local base branch. Run `git fetch origin` first, or the number of commits each worker is behind can be wrong. Versions after v0.5.0 check this for you and warn if the base branch has moved.
+The base branch defaults to `main`. Use `--base develop`, for example, if that's where you merge. The audit doesn't fetch: it uses the last-fetched `origin/<base>` if available, otherwise the local base branch. Run `git fetch origin` first, or the number of commits each worker is behind can be wrong. Since v0.6.0, the audit checks this for you and warns if the base branch has moved.
 
 The **overlap check** sees saved, uncommitted edits; workers don't have to commit or push first. The **merge check** compares each worker's committed branch with the base. A clean result doesn't tell you whether two workers' branches will merge with each other or whether their code passes tests.
 
-In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again. In versions after v0.5.0, the reply always has the same five sections: agents, gates, merges, actions taken, and what needs you. To see that layout yourself, add `--cycle-report` to the command.
+In the coordinator chat, ask which branches to review together or which to merge first. Say `next cycle` to run the audit again. Since v0.6.0, the reply always has the same five sections: agents, gates, merges, actions taken, and what needs you. To see that layout yourself, add `--cycle-report` to the command.
 
 ### Keep workers on the latest base
 
