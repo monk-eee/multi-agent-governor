@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-24
+
 - Every `next cycle` now gets the same report: agents, gates, merges, actions taken, and what needs you. The new `--cycle-report` option prints it with the audited facts filled in, so the layout no longer depends on what the coordinator remembers.
 - Workers now sync with `origin/<base>` before they start or resume, and confirm it before editing. The coordinator fetches before every audit.
 - The audit warns when your last-fetched base branch is out of date instead of reporting workers as up to date. This adds a read-only `git ls-remote` lookup, which `--skip-forge` turns off. In JSON, see `git_hygiene.base_ref_status`.
@@ -56,6 +58,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.6.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.6.0
 [0.5.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.5.0
 [0.4.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.4.0
 [0.3.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.3.1
