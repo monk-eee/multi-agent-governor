@@ -18,7 +18,7 @@ You can read the report yourself or ask the [Copilot agent](agents/multi-agent-g
 
 ### Install
 
-The installer and audit are [tested on macOS, Linux, and Windows](.github/workflows/ci.yml). The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.6.0, run:
+The installer and audit are tested on [Linux and Windows](.github/workflows/ci.yml) before each release, and on [macOS](.github/workflows/macos.yml) when a hosted Mac is available. The audit needs Git and Python 3.10 or later and uses only the standard library. Download the wheel from [GitHub Releases](https://github.com/monk-eee/multi-agent-governor/releases) and [verify its checksum](docs/releases.md#verify-a-download). For v0.6.0, run:
 
 ```sh
 uvx --from ./multi_agent_governor-0.6.0-py3-none-any.whl multi-agent-governor-install

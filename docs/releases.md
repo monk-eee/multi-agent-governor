@@ -13,8 +13,9 @@ GitHub Releases is the distribution channel. The [release workflow](../.github/w
    git push origin refs/tags/v0.6.0
    ```
 
-4. The tag reruns CI. Publication requires all OS tests, the Poetry check, pre-commit, and the isolated wheel install to pass. A tag that differs from `v` plus `project.version` fails before publication. The release job verifies the checksums and uploads **those same artifacts**, not a rebuild.
+4. The tag reruns CI. Publication requires the Linux and Windows tests, the Poetry check, pre-commit, and the isolated wheel install to pass. A tag that differs from `v` plus `project.version` fails before publication. The release job verifies the checksums and uploads **those same artifacts**, not a rebuild.
 5. Open the [release](https://github.com/monk-eee/multi-agent-governor/releases), check the target commit and three assets, and verify a fresh download. Do not move an existing release tag: fix forward with a new patch version. Restrict tag creation to release maintainers in the hosting repository.
+6. Check the [macOS run](../.github/workflows/macos.yml) for the tagged commit. It doesn't block a merge or a release, because hosted Macs can be unavailable for a long time. If GitHub cancelled a job because no Mac was free, rerun it with `gh run rerun <run-id> --failed`. If a test failed, fix it in a new patch version. Until the run passes, treat macOS as untested for that release.
 
 ## Verify a download
 
