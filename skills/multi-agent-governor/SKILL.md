@@ -59,14 +59,24 @@ Reply with: branch, HEAD, origin/<base> commit, commits behind, test result. The
 
 Use a rebase instead only if the repository requires it and the branch has not been pushed. Never force-push to sync. If the fetch fails, the worker reports it and waits rather than starting on an old base.
 
-Do not interrupt a worker mid-task just because `<base>` moved. Queue the sync for its next stopping point, and require it before the final checks on its PR.
+Do not interrupt a worker mid-task just because `<base>` moved. Queue one sync for its next stopping point, replacing any sync still pending, and require it before the final checks on its PR.
+
+## Every Turn: Keep Workers Alive
+
+Aborting a coordinator turn cancels all of its `task` workers, and a cancelled worker cannot be messaged again. These rules apply on every turn, not only in a cycle:
+
+- **Check before you claim.** Call `list_agents` at the start of every turn that follows a new message, and before any claim that workers are running. If workers were cancelled, say so first, check their files, then relaunch each with full instructions unless the user meant to stop that work.
+- **Keep turns short.** Dispatch, record, reply, end the turn. Never hold it open to poll or to wait for workers, builds or CI. Queued messages arrive only when the turn ends, and you cannot see them before that.
+- **Make work restartable.** Run long builds and tests as their own detached process, with output, exit code and a `STATUS` file on disk. Have code workers commit and push each finished part within their authority. Keep a current restart list on disk (job, branch, head, worktree, next step) and include it in handoffs.
+- **Separate work that must survive an abort.** If the user allows more sessions, use `create_session` with `relationship: "independent"` instead of a `task` worker. This is expected to survive but not yet tested. The tool describes `independent` as for unrelated work, so get the user's agreement to this use.
+- **Tell the user plainly:** do not force a queued message with **Send Immediately**, and do not use **Stop and Send**; both stop the turn. Queued messages arrive when the turn ends. Typing a message and sending it normally is safe. Never promise that force-sending is safe.
 
 ## Cycle Workflow
 
 Run these steps only for an authorized governance cycle (initial check and each `"next cycle"` follow-up), not for a request to improve the local skill:
 
 1. **Discover active sessions, repo extensions, and worktrees**
-   - Call `list_sessions` for the target workspace and `get_session_context(detail="digest", transcriptLimit=2)` on each active peer session.
+   - Call `list_agents` for your own workers and handle any [cancelled ones](#every-turn-keep-workers-alive) first. Then call `list_sessions` for the target workspace and `get_session_context(detail="digest", transcriptLimit=2)` on each active peer session.
    - Count heavy operations running or already promised on the same host from authorized session evidence and prior reservations. Pass that count as `--active-heavy N` to the audit below. Count builds, linkers, image builds, container stack bring-up and full integration suites, not worktrees or idle agents. Never inspect unrelated sessions. If reservations cannot be reconciled, defer new heavy starts until clarified. Add `--docker-stats` only on explicit opt-in for local Docker visibility.
    - Fetch before auditing, every cycle: `git -C <repo-root> fetch origin --prune`. Linked worktrees share these refs, so one fetch covers every worker. It updates remote-tracking refs only, never a branch or working file, so it is allowed in audit-only cycles. The auditor never fetches; it compares `origin/<base>` with the remote and reports `git_hygiene.base_ref_status`. On `stale`, fetch and rerun before using any behind count. On `missing` or `unverified`, report drift as Watch, never as up to date.
    - If `<repo-root>/.github/governor.md` exists, read it once to load repo-specific review rules.
@@ -162,7 +172,7 @@ Run these steps only for an authorized governance cycle (initial check and each 
    - Apply this step to **all eligible PRs**, not just dependency updates. With standing merge authority, `next cycle` means audit **and execute**, not merely recommend a merge order. If authority is absent, request the specific missing action permission once; do not treat green checks as permission.
    - After reviewing all seven gates, merge eligible PRs in the declared prerequisite order. Inspect the current diff and PR body; require a non-draft PR, satisfied reviews and repository policies, successful required checks and configured evidence for the current head, and a clean merge result against the current base. Pending, skipped, missing, stale, or unavailable required proof is not green. Do not bypass protections, dismiss reviews, or force-push to manufacture eligibility.
    - Use the forge's normal merge operation and repository merge strategy, guarding the reviewed head SHA where supported. Verify the PR is actually merged; an accepted auto-merge request or a queued merge is still pending. If a merge queue is required, use it and track the result.
-   - After each confirmed merge, fetch, then refresh base/head/check state before considering the next PR. Every other worker is now behind: queue a base sync for its next stopping point. Arrange any needed branch update with its owner within existing push/dispatch authority, then wait for fresh CI and re-audit the changed head. Perform Gate 1 cleanup only with hygiene authority and after confirming the branch/worktree is clean, merged, and no longer owned by an active worker; never force removal.
+   - After each confirmed merge, fetch, then refresh base/head/check state before considering the next PR. Every other worker is now behind and needs the one queued [base sync](#base-sync-before-work-starts-or-resumes). Arrange any needed branch update with its owner within existing push/dispatch authority, then re-audit the changed head in a later turn, once fresh CI has finished. Perform Gate 1 cleanup only with hygiene authority and after confirming the branch/worktree is clean, merged, and no longer owned by an active worker; never force removal.
    - Do not let one blocked PR stall unrelated, independently eligible PRs. For every unmerged candidate, report the exact blocker and next action: prerequisite PR, failed/pending check, missing review, conflict, unavailable tool, or missing permission. If an attempted action fails, report the failure rather than falling back silently to recommendations.
    - Do not end an execution cycle with an authorized, eligible PR merely listed as "ready to merge." Either execute and verify the merge, or name the concrete reason it could not be completed.
 
@@ -170,10 +180,10 @@ Run these steps only for an authorized governance cycle (initial check and each 
    - Allocate at most `new_heavy` starts once per snapshot, oldest eligible prerequisite first. Record each reservation before queueing: worker, operation and numeric job cap. Include the cap in the assignment (`cargo build -j N`, `dotnet build -m:N`, or equivalent); never send `0` as a job limit. Serialize unbounded suites and container bring-up; require no other heavy reservations and defer other starts until complete. Do not queue automatic heavy follow-ons. Reconcile completion/cancellation, release each reservation once, and resample before the next batch. Carry outstanding reservations and deferred work into the handoff. Under pressure pivot to review, planning or small edits within scope; never waive verification.
    - **Keep workers utilized within approved scope:** if a worker finishes, hits a blocked/deferred scope, or waits on another branch, pivot it onto an already authorized zero-overlap track. If none exists, report the blocker and propose work; never invent authority, widen an allowlist, or launch work in another repository just to keep workers busy.
    - Start every message that assigns, resumes or pivots work with the [base sync](#base-sync-before-work-starts-or-resumes) request. Do not count the worker as started until it replies with its synced commit and `behind 0`.
-   - Use existing standing cycle-dispatch authority before sending messages to peer agents (`send_message`); ask only when that action is not already authorized.
-   - Prefer `delivery: "queue"` over `delivery: "steer"`. Reserve `steer` for imminent file collisions, destructive mistakes, or hard contract violations.
-   - Always inspect `messagesSentByMe` from `get_session_context` before queueing; use `operation: "replace"` or `"cancel"` if a prior pending message is stale or superseded.
-   - Never interrupt a worker agent that is cleanly on track.
+   - Message peers (`send_message`) under standing dispatch authority; ask only if it is missing.
+   - **Choose delivery by what the peer is doing.** If it is working, send a short message that matters now with `delivery: "steer"`; this joins its current turn without aborting it, but cannot be withdrawn. Use `"queue"` when it is idle, or for work that should be its own turn, such as a new assignment or base sync.
+   - Check `messagesSentByMe` from `get_session_context` before sending. Combine, `replace` or `cancel` your own pending messages instead of adding more.
+   - Leave a worker that is on track alone. Send no "FYI, no reply needed" message unless it changes what the peer does.
 
 ## Output Format
 
@@ -181,7 +191,7 @@ Post the same report after **every** cycle, including the first one, bare `next 
 
 1. Run the audit with `--cycle-report` in this turn. It ends with the layout below, with the audited facts already filled in. Never rebuild the report from memory or copy the previous cycle's numbers.
 2. Replace every `{{...}}`. Keep every heading, column, row and label in the order given. Write `None`, `Nothing` or `Not checked` instead of dropping a section.
-3. In the Agents table, name the session for each branch. Add a row for each active session without a branch, using `-` where a cell does not apply. Write `No session` for a branch nobody owns.
+3. In the Agents table, name the session for each branch. Add a row for each active session or worker without a branch, using `-` where a cell does not apply. Write `No session` for a branch nobody owns. Write `Working` only if `list_agents` or `get_session_context` showed it running this turn. Name cancelled workers first in the Summary; one not yet relaunched is `Blocked`.
 4. Give each gate one result. **Pass:** checked, nothing to do. **Watch:** needs attention, or could not be checked. **Fail:** blocks a merge or a completion claim. Append findings from your own review to the Evidence cell without removing the audited facts.
 5. If your actions changed something after the audit, update the affected cells and say so under Actions taken. Report only verified results as done.
 6. Post the report as the reply itself. Extra detail the user needs goes after section 5. Writing-style skills may change the wording inside a cell, never the layout.

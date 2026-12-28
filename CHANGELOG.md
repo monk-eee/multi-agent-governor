@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.6.1] - 2026-12-29
+
+- Forcing a queued message stops the coordinator's turn and cancels every `task` worker it is running. The coordinator now tells you not to use **Send Immediately** or **Stop and Send**. Sending a message normally is safe; it arrives when the turn ends.
+- The coordinator calls `list_agents` after every new message and before it says workers are running. If any were cancelled, it tells you first, checks their files and relaunches them, unless you meant to stop that work.
+- It keeps turns short instead of waiting for workers or CI, and keeps a restart list on disk so interrupted work can be picked up again.
+- Short messages that matter now go to busy peers with `steer`, which joins their current turn without stopping it. New assignments and base syncs are still queued.
+- These are instruction changes only; the auditor and its report format are unchanged. For copy installs, rerun the installer and start a new coordinator chat.
+
 ## [0.6.0] - 2026-12-24
 
 - Every `next cycle` now gets the same report: agents, gates, merges, actions taken, and what needs you. The new `--cycle-report` option prints it with the audited facts filled in, so the layout no longer depends on what the coordinator remembers.
@@ -58,6 +66,7 @@
 - Cross-platform copy, development symlink and uninstall modes. The wheel installs the skill, agent and MIT notice together.
 - Locked uv and Poetry development environments, contributor checks, and version-tagged GitHub Releases with verified wheel, source archive and SHA-256 checksums.
 
+[0.6.1]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.6.1
 [0.6.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.6.0
 [0.5.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.5.0
 [0.4.0]: https://github.com/monk-eee/multi-agent-governor/releases/tag/v0.4.0
